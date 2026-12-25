@@ -1,0 +1,169 @@
+import { it, expect } from 'vitest';
+import { AetherfallGame, STEP } from '../src/game';
+import { dist } from '../src/levels';
+import { loadSave } from '../src/save';
+import type { SaveData } from '../src/types';
+
+function tick(g: AetherfallGame, n = 1) {
+  for (let i = 0; i < n; i++) g.advance(STEP);
+}
+function tap(g: AetherfallGame, key: string) {
+  g.press(key);
+  g.release(key);
+}
+function walk(g: AetherfallGame, x: number, z: number, jump = false) {
+  const goal = { x, y: 0, z };
+  g.press('KeyW');
+  if (jump) tap(g, 'Space');
+  for (let i = 0; i < 250 && dist(g.player, goal) > 0.48; i++) {
+    g.yaw = Math.atan2(x - g.player.x, g.player.z - z);
+    if (jump && i === 21) tap(g, 'Space');
+    tick(g);
+  }
+  g.release('KeyW');
+  tick(g, jump ? 65 : 14);
+  expect(
+    dist(g.player, goal),
+    'destination ' + x + ', ' + z + ' from ' + JSON.stringify(g.player),
+  ).toBeLessThan(1);
+}
+function exit(g: AetherfallGame) {
+  const gate = g.world.portal;
+  expect(g.ready).toBe(true);
+  walk(g, gate.x, gate.z);
+  tap(g, 'KeyE');
+  expect(g.finished).toBe(true);
+  const shards = g.save.shards;
+  tap(g, 'KeyE');
+  expect(g.save.shards).toBe(shards);
+}
+function sky(s: SaveData) {
+  const g = new AetherfallGame(s, 0);
+  walk(g, -6, 9);
+  walk(g, 6, 3);
+  expect(g.current).toBe(2);
+  expect(g.world.floors[2].active).toBe(true);
+  walk(g, 0, 0.5);
+  walk(g, 0, -10);
+  exit(g);
+  expect(g.falls).toBe(0);
+}
+function crystal(s: SaveData) {
+  const g = new AetherfallGame(s, 1);
+  function mine() {
+    tick(g, Math.ceil(g.heavyCooldown * 60) + 6);
+    tap(g, 'KeyF');
+    tick(g, 35);
+  }
+  walk(g, -6, 11);
+  mine();
+  walk(g, 7, 8);
+  mine();
+  walk(g, 7, 6);
+  walk(g, 8, -2, true);
+  mine();
+  walk(g, 3, 0);
+  walk(g, -6, 0, true);
+  mine();
+  walk(g, -8, -4);
+  walk(g, -7, -9, true);
+  walk(g, 0, -11);
+  mine();
+  exit(g);
+  expect(g.falls).toBe(0);
+}
+function duel(g: AetherfallGame, date?: Date) {
+  const phases = new Set<number>();
+  for (let i = 0; i < 60 * 135 && !g.finished && g.aliveEnemies + Number(g.mode === 'daily') > 0; i++) {
+    const target = g.enemies
+      .filter((e) => !e.dead)
+      .sort((a, b) => dist(a, g.player) - dist(b, g.player))[0];
+    if (g.boss) phases.add(g.boss.phase);
+    if (target) {
+      g.yaw = Math.atan2(target.x - g.player.x, g.player.z - target.z);
+      if (dist(g.player, target) > 2) g.press('KeyW');
+      else g.release('KeyW');
+      if (!g.attackCooldown && dist(g.player, target) < 2.8)
+        tap(g, g.heavyCooldown || g.stamina < 18 ? 'KeyQ' : 'KeyF');
+      if (!g.projectileCooldown && dist(g.player, target) > 4) tap(g, 'KeyR');
+    } else g.release('KeyW');
+    g.advance(STEP, date);
+  }
+  g.release('KeyW');
+  return phases;
+}
+it('clears all three story regions from a new save using movement, combat and interaction only', () => {
+  const s = loadSave();
+  sky(s);
+  expect(s.level).toBe(1);
+  crystal(s);
+  expect(s.level).toBe(2);
+  const g = new AetherfallGame(s, 2);
+  expect([...duel(g)]).toEqual([1, 2, 3]);
+  exit(g);
+  expect(s.cleared).toEqual(['sky', 'crystal', 'ember']);
+  expect(s.achievements).toContain('journey');
+  expect(s.checkpoint).toBeUndefined();
+});
+it('leads a player following the gold marker across the light bridge without a fall', () => {
+  const g = new AetherfallGame(loadSave(), 0);
+  g.press('KeyW');
+  for (let frame = 0; frame < 600 && !g.finished && !g.falls; frame++) {
+    const goal = g.objective.pos;
+    g.yaw = Math.atan2(goal.x - g.player.x, g.player.z - goal.z);
+    if (g.ready && g.prompt) tap(g, 'KeyE');
+    tick(g);
+  }
+  expect(g.falls).toBe(0);
+  expect(g.finished).toBe(true);
+});
+it('finishes all twelve seeded enemies, pays the daily bonus once, and handles UTC rollover', () => {
+  const s = loadSave();
+  const date = new Date('2026-12-25T23:58:00Z');
+  const first = new AetherfallGame(s, 1, 'daily', date);
+  duel(first, date);
+  expect(first.finished).toBe(true);
+  expect(first.current).toBe(12);
+  expect(s.dailyWins).toBe(1);
+  expect(s.daily.score).toBe(first.score);
+  const second = new AetherfallGame(s, 1, 'daily', date);
+  duel(second, date);
+  expect(s.dailyWins).toBe(1);
+  expect(s.daily.score).toBe(Math.max(first.score, second.score));
+  const late = new AetherfallGame(s, 1, 'daily', date);
+  duel(late, new Date('2026-12-26T00:01:00Z'));
+  expect(late.finished).toBe(true);
+  expect(s.daily.completed).toBe(false);
+  expect(s.daily.score).toBe(0);
+  expect(s.dailyWins).toBe(1);
+});
+it('permits elite replays without overriding the current story checkpoint', () => {
+  const s = loadSave();
+  const story = new AetherfallGame(s, 0);
+  story.checkpoint();
+  const cp = structuredClone(s.checkpoint);
+  const g = new AetherfallGame(s, 2, 'veteran');
+  expect(g.boss!.hp).toBe(609);
+  duel(g);
+  exit(g);
+  expect(s.veteran).toContain('ember');
+  expect(s.checkpoint).toEqual(cp);
+});
+it('can reach every secret island by controlled double jump without altering coordinates', () => {
+  const s = loadSave();
+  const a = new AetherfallGame(s, 0);
+  walk(a, 11.6, 5);
+  walk(a, 19.8, 5, true);
+  const b = new AetherfallGame(s, 1);
+  walk(b, -7, 6);
+  walk(b, -7, 0, true);
+  walk(b, -8, -4);
+  walk(b, -8, -10, true);
+  walk(b, -12.4, -13);
+  walk(b, -20, -13, true);
+  const c = new AetherfallGame(s, 2);
+  walk(c, 6, 11);
+  walk(c, 14, 11, true);
+  expect(s.discovered).toEqual(['sky', 'crystal', 'ember']);
+  expect(s.achievements).toContain('explorer');
+});

@@ -1,0 +1,196 @@
+import { icon } from './icons';
+import { rank } from './progression';
+import { dist } from './levels';
+import type { AetherfallGame, Event } from './game';
+import type { Point } from './types';
+const keys = ['q', 'f', 'r', 'shift'],
+  labels = ['Q', 'F', 'R', '⇧'];
+export const hudMarkup = `
+<div id="damage-vignette"></div>
+<div class="vitals">
+  <div class="identity">${icon('feather')} 星守者 <small id="level-label"></small><span id="health-text"></span></div>
+  <div class="bar"><i id="health-bar"></i></div>
+  <div class="bar energy"><i id="stamina-bar"></i></div>
+  <div class="tiny"><span id="stamina-text"></span><span id="wallet"></span></div>
+</div>
+<div id="compass-detail"></div>
+<div class="radar"><canvas width="300" height="300" id="mini-map"></canvas><div id="zone-name"></div></div>
+<div id="boss-hud"><div id="boss-name"></div><div class="bar"><i id="boss-bar"></i></div></div>
+<div id="marker" aria-hidden="true"></div><div id="interact"></div><div id="combo"></div>
+<div class="hotkeys">${(['sword', 'gem', 'sun', 'bolt'] as const).map((symbol, i) => `<div class="skill" id="ability-${keys[i]}">${icon(symbol)}<span>${labels[i]}</span><small>${['轻击', '蓄力', '能量弹', '冲刺'][i]}</small></div>`).join('')}</div>
+<div class="objective"><small id="objective-progress"></small><strong id="objective-title"></strong><div id="objective-hint"></div></div>
+<div id="tips">WASD 移动　·　空格 跳跃　·　点击锁定视角　·　Esc 暂停</div>
+<button id="pause-btn" aria-label="暂停">${icon('pause')}</button>`;
+type Project = (p: Point, h: number) => { x: number; y: number; z: number };
+const id = (s: string) => document.getElementById(s)!;
+function set(name: string, value: string) {
+  const el = id(name);
+  if (el.textContent !== value) el.textContent = value;
+}
+function bar(name: string, ratio: number) {
+  id(name + '-bar').style.transform = 'scaleX(' + Math.max(0, ratio) + ')';
+}
+// A projected target can pass behind a panel as the camera turns. Keep its
+// compass and minimap indicators visible without drawing over the panel text.
+let panels: NodeListOf<HTMLElement> | undefined;
+function covered(x: number, y: number) {
+  panels ??= document.querySelectorAll(
+    '#hud > div:not(#marker, #damage-vignette), #pause-btn, #message, #storage-error',
+  );
+  for (const panel of panels) {
+    if (panel.hidden) continue;
+    const rect = panel.getBoundingClientRect();
+    if (x + 12 > rect.left && x - 12 < rect.right && y + 12 > rect.top && y - 12 < rect.bottom)
+      return true;
+  }
+  return false;
+}
+function map(g: AetherfallGame, target: Point) {
+  const c = (id('mini-map') as HTMLCanvasElement).getContext('2d')!;
+  c.setTransform(6, 0, 0, 6, 150, 150);
+  c.clearRect(-25, -25, 50, 50);
+  for (const f of g.world.floors) {
+    if (!f.active) continue;
+    c.fillStyle = f.lift ? '#76dac8a9' : '#7fa3bd58';
+    c.strokeStyle = '#b0d9eb8a';
+    c.lineWidth = 0.2;
+    c.fillRect(f.x - f.w / 2, f.z - f.d / 2, f.w, f.d);
+    c.strokeRect(f.x - f.w / 2, f.z - f.d / 2, f.w, f.d);
+  }
+  function dot(p: Point, color: string, r: number) {
+    c.beginPath();
+    c.fillStyle = color;
+    c.arc(p.x, p.z, r, 0, Math.PI * 2);
+    c.fill();
+  }
+  for (const e of g.enemies) if (!e.dead) dot(e, '#ff7962', e.kind === 'boss' ? 1.5 : 0.84);
+  for (const item of g.world.items) if (!item.taken && item.kind === 'health') dot(item, '#67fcc2', 0.68);
+  for (const node of g.world.nodes) if (node.hp && node.kind !== 'ore') dot(node, '#f3ebdb', 0.55);
+  if (target !== g.player) {
+    dot(target, '#f3c65466', 2.7);
+    dot(target, '#ffdc64', 1.4);
+  }
+  c.translate(g.player.x, g.player.z);
+  c.rotate(g.yaw);
+  c.fillStyle = '#fff';
+  c.beginPath();
+  c.moveTo(0, -2.2);
+  c.lineTo(1.5, 1.7);
+  c.lineTo(0, 0.95);
+  c.lineTo(-1.5, 1.7);
+  c.closePath();
+  c.fill();
+}
+export function updateHud(g: AetherfallGame, project: Project) {
+  const o = g.objective;
+  set('level-label', 'LV. ' + rank(g.save));
+  set('health-text', Math.ceil(g.health) + ' / ' + g.maxHealth);
+  bar('health', g.health / g.maxHealth);
+  bar('stamina', g.stamina / 100);
+  set('stamina-text', '动能 ' + Math.floor(g.stamina));
+  set('wallet', '✦ ' + g.save.shards);
+  set('zone-name', g.level.name);
+  set('objective-title', o.label);
+  set('objective-hint', o.hint);
+  set(
+    'objective-progress',
+    (g.mode === 'daily' ? '得分 ' + g.score : g.mode === 'story' ? '主线' : '精英') + '　·　' + o.count,
+  );
+  const boss = g.boss;
+  id('boss-hud').hidden = !boss;
+  if (boss) {
+    set(
+      'boss-name',
+      '阿什拉 · 熔心执政官　' +
+        ['Ⅰ', 'Ⅱ', 'Ⅲ'][boss.phase - 1] +
+        '　' +
+        boss.hp +
+        '/' +
+        boss.maxHp +
+        (boss.transition ? '　转阶段' : ''),
+    );
+    bar('boss', boss.hp / boss.maxHp);
+  }
+  const prompt = g.prompt;
+  id('interact').hidden = !prompt;
+  set('interact', prompt);
+  id('combo').hidden = g.combo < 2;
+  set('combo', g.combo + ' × 连击');
+  const mapAngle = ((((g.yaw * 180) / Math.PI) % 360) + 360) % 360;
+  const a = Math.atan2(o.pos.x - g.player.x, g.player.z - o.pos.z) - g.yaw;
+  const dir = Math.round((Math.atan2(Math.sin(a), Math.cos(a)) * 4) / Math.PI);
+  const range = Math.round(dist(o.pos, g.player));
+  set(
+    'compass-detail',
+    ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(mapAngle / 45) % 8] +
+      '　' +
+      Math.floor(mapAngle) +
+      '°　·　' +
+      ['↓', '↙', '←', '↖', '↑', '↗', '→', '↘', '↓'][dir + 4] +
+      ' ' +
+      range +
+      ' m',
+  );
+  id('tips').hidden = g.elapsed > 10 || !!prompt;
+  const mark = project(o.pos, boss ? 4 : 2.4);
+  const marker = id('marker');
+  const x = (mark.x + 1) * 0.5;
+  const y = (1 - mark.y) * 0.5;
+  marker.hidden =
+    range < 2 || Math.abs(mark.z) > 1 || Math.abs(mark.x) > 0.95 || Math.abs(mark.y) > 0.9 ||
+    covered(x * innerWidth, y * innerHeight);
+  marker.style.left = x * 100 + '%';
+  marker.style.top = y * 100 + '%';
+  id('damage-vignette').style.opacity = String(
+    Math.max(g.hurtFlash * 3, g.health < g.maxHealth * 0.3 ? 0.52 : 0),
+  );
+  keys.forEach((key, i) => {
+    const el = id('ability-' + key);
+    const t = [g.attackCooldown, g.heavyCooldown, g.projectileCooldown, g.dashCooldown][i];
+    el.classList.toggle('cooling', t > 0 || g.stamina < [0, 18, 12, 25][i]);
+    el.querySelector('span')!.textContent =
+      i === 1 && g.charge ? Math.round((g.charge / 0.9) * 100) + '%' : t > 0 ? t.toFixed(1) : labels[i];
+  });
+  map(g, o.pos);
+}
+
+// Bounded pool keeps multi-target hits from growing the HUD or stacking stale timers.
+const numbers: Array<{ el: HTMLElement; timer: number }> = [];
+let cursor = 0;
+export function clearDamage() {
+  for (const number of numbers) {
+    number.el.hidden = true;
+    clearTimeout(number.timer);
+  }
+}
+export function showDamage(event: Event, project: Project, motion: boolean) {
+  const screen = project(event.at, 2.12);
+  if (Math.abs(screen.x) > 0.95 || Math.abs(screen.y) > 0.9 || Math.abs(screen.z) > 1) return;
+  const i = cursor++ % 10;
+  if (!numbers[i]) {
+    const el = document.createElement('span');
+    el.setAttribute('aria-hidden', 'true');
+    id('hud').append(el);
+    numbers[i] = { el, timer: 0 };
+  }
+  const number = numbers[i],
+    el = number.el;
+  clearTimeout(number.timer);
+  el.hidden = false;
+  el.className = 'damage' + (event.effect === 'hurt' ? ' incoming' : '');
+  el.textContent = (event.effect === 'hurt' ? '−' : '') + event.value;
+  el.style.left = 50 + screen.x * 50 + ((i % 3) - 1) * 1.4 + '%';
+  el.style.top = 50 - screen.y * 50 + '%';
+  el.getAnimations().forEach((a) => a.cancel());
+  if (motion && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    el.animate(
+      [
+        { transform: 'translateY(0) scale(1.35)' },
+        { transform: 'translateY(-12px)' },
+        { transform: 'translateY(-36px)', opacity: 0 },
+      ],
+      { duration: 650 },
+    );
+  }
+  number.timer = window.setTimeout(() => (el.hidden = true), 650);
+}

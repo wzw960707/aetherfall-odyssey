@@ -1,4 +1,4 @@
-import { clamp, contains, dist, floorBelow, point, type Foe } from './levels';
+import { clamp, confine, contains, dist, floorBelow, point, type Foe } from './levels';
 import type { Point } from './types';
 import type { AetherfallGame } from './game';
 
@@ -114,6 +114,7 @@ function resolve(g: AetherfallGame, e: Enemy) {
     }
     g.emit('cast', e, -1);
   } else {
+    if (boss) g.smashCover(at,radius);
     g.emit('smash', at, -1);
     if (dist(at, g.player) <= radius && Math.abs(g.player.y - e.y) < 1.65)
       g.hurt(boss ? 21 : e.kind === 'warden' ? 15 : 10, e);
@@ -144,6 +145,11 @@ function decide(e: Enemy, d: number): Pattern | null {
     }
   }
 }
+function constrain(g: AetherfallGame, e: Enemy) {
+  confine(e,g.world.bounds);
+  g.resolveCover(e,e.kind==='boss'?1.1:.48);
+}
+
 export function advanceFoes(g: AetherfallGame, dt: number) {
   const p = g.player;
   for (const e of g.enemies) {
@@ -155,6 +161,7 @@ export function advanceFoes(g: AetherfallGame, dt: number) {
     e.knockback.z *= decay;
     for (const key of ['cooldown', 'flash', 'stun', 'transition','broken','revealed'] as const)
       e[key] = Math.max(0, e[key] - dt);
+    constrain(g,e);
     if (e.stun || e.transition) continue;
     if (e.action) {
       e.action.time -= dt;
@@ -168,6 +175,7 @@ export function advanceFoes(g: AetherfallGame, dt: number) {
         e.z += (e.action.at.z + Math.cos(e.facing) * reach - e.z) * u;
       }
       if (e.action.time <= 0) resolve(g, e);
+      constrain(g,e);
       continue;
     }
     const d = dist(p, e);
@@ -198,8 +206,9 @@ export function advanceFoes(g: AetherfallGame, dt: number) {
       vx += (e.x - other.x) * force;
       vz += (e.z - other.z) * force;
     }
-    e.x = clamp(e.x + vx * dt, -22, 22);
-    e.z = clamp(e.z + vz * dt, -19, 18);
+    e.x += vx * dt;
+    e.z += vz * dt;
+    constrain(g,e);
     const support = g.world.floors.find((f) => contains(f, e));
     const y = support?.y ?? g.ground?.y ?? 0;
     e.y += clamp(y - e.y, -dt * 4, dt * 4);

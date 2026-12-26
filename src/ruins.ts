@@ -51,13 +51,84 @@ function foliage(seed:number,canopy:boolean, count=canopy?190:38){
   return geom;
 }
 
+// One continuous, uneven ellipsoid closes the ceiling, walls and abyss. The
+// ridges and pendants grow inward from samples of the same parameterization.
+function cavern(scene:T.Scene,g:AetherfallGame) {
+  const rng=randomSequence(869);
+  const {minX,maxX,minZ,maxZ}=g.world.bounds;
+  const cx=(minX+maxX)/2,cz=(minZ+maxZ)/2;
+  const rx=(maxX-minX)/2+16, rz=(maxZ-minZ)/2+21, ry=35;
+  const basalt=surface('rock',0x423772), shale=surface('rock',0x302257);
+  const fluorite=gem(0x4ad6f7,.67), amethyst=gem(0xa069ff,.97);
+  const streak=radiance(0x98eaff,1.4);
+  const root=group(scene,cx,-4,cz);
+  root.name='cavern-vault';
+  const shell=new T.SphereGeometry(1,94,48);
+  const p=shell.getAttribute('position'),uv=shell.getAttribute('uv');
+  function ridge(x:number,y:number,z:number) {
+    return 1+.045*Math.cos(35*y+x*8)+.034*Math.sin(25*z+12*x)+.04*noise(x*15+6,z*15+3,32);
+  }
+  for(let i=0;i<p.count;i++){
+    const x=p.getX(i),y=p.getY(i),z=p.getZ(i);
+    const r=ridge(x,y,z);
+    p.setXYZ(i,x*rx*r,y*ry*r,z*rz*r);
+    uv.setXY(i,uv.getX(i)*29,uv.getY(i)*14);
+  }
+  shell.computeVertexNormals();
+  const lining=surface('rock',0x302956);
+  lining.side=T.BackSide;
+  part(root,shell,lining);
+  const rock=outcrop(12,1);
+  const fang=lathe([[0,0],[.16,.17],[.22,.45],[.46,.72],[.59,.85],[1,1]],8);
+  const pendants=group(root);
+  pendants.name='stalactites';
+  for(let j=0;j<230;j++) {
+    const a=j*2.4, r=Math.sqrt(rng())*.99;
+    const x=r*Math.cos(a),z=r*Math.sin(a),y=Math.sqrt(1-r*r);
+    const k=ridge(x,y,z);
+    const h=3+rng()*10, size=1+rng()*2.4;
+    const base=group(pendants,x*rx*k,y*ry*k,z*rz*k);
+    part(base,rock,j%3?basalt:shale,0,.3,0,3*size,2.8,2*size);
+    part(base,fang,j%3?shale:basalt,0,.5-h,0,size,h,size).rotation.z=(rng()-.5)*.17;
+    if(j%3===0)part(base,'jewel',amethyst,0,2-h,0,.24,1.84,.22);
+  }
+  const spires=group(root);
+  spires.name='crystal-columns';
+  for(const sign of [-1,1]) {
+    for(let z=minZ+2,i=0;z<maxZ;z+=10,i++) {
+      // Keep an open pocket around the western spur, including the camera.
+      const spur=sign<0 && g.world.secrets.length && Math.abs(z+13)<14;
+      const edge=spur ? 36 : g.world.secrets.length ? 18 : 22;
+      const x=sign*(edge+rng()*4.5);
+      const col=group(spires,x-cx,0,z-cz);
+      part(col,rock,basalt,sign*6,6,0,8,21,9);
+      for(let j=-2;j<=2;j++){
+        const h=j===0?22:6+rng()*10;
+        const gemRoot=group(col,j,6,j*1.65);
+        gemRoot.rotation.z=j*.16+sign*.105;
+        const width=j===0?2.7:.79+rng()*1.38;
+        part(gemRoot,'jewel',(i+j)%3?amethyst:fluorite,0,0,0,width,h,width);
+        part(gemRoot,'jewel',streak,-sign*width*.82,1,.14,.087,h*.48,.136);
+      }
+    }
+  }
+  batch(pendants);
+  batch(spires);
+}
+
 export function ruins(scene:T.Scene,g:AetherfallGame){
   const sky=g.index===0,ember=g.index===2;
   const rng=randomSequence(101+g.index);
+  const {minZ,maxZ,minX,maxX}=g.world.bounds;
+  const centerZ=(minZ+maxZ)/2;
+  const spanZ=(maxZ-minZ)/2;
+  const campaign=g.mode==='story'||g.mode==='veteran';
+  const gears: T.Group[]=[];
+  if(!sky&&!ember)cavern(scene,g);
   const chalk=surface('rock',sky?0xffedcb:ember?0xa67a74:0x817fba);
   const stone=surface('rock',sky?0x728699:ember?0x623c4b:0x43395e);
   const rock=surface('rock',sky?0x4a5670:ember?0x392537:0x382e5b);
-  const floor=surface('ashlar',sky?0xc3cace:ember?0x997574:0x8988bf);
+  const floor=surface('ashlar',sky?0xc3cace:ember?0x574357:0x8988bf);
   floor.vertexColors=true;
   const gild=surface('gold',0xffdf9d),bronze=surface('metal',0x6b5151);
   const moss=surface('moss',0x84ac42),grass=surface('moss',0x8cb637);
@@ -163,9 +234,9 @@ export function ruins(scene:T.Scene,g:AetherfallGame){
   }
 
   // The outer ring is beyond the playable coordinates and never casts shadows on the route.
-  for(let i=0;i<28;i++){
-    const a=i*2.399, dist=39+rng()*31, s=2.8+rng()*4.8;
-    const island=group(far,Math.sin(a)*dist,-6+rng()*15,Math.cos(a)*dist);
+  if(sky||ember)for(let i=0;i<36;i++){
+    const a=i*2.399, offset=19+rng()*24, s=2.8+rng()*4.8;
+    const island=group(far,Math.sin(a)*(Math.max(-minX,maxX)+offset),-6+rng()*20,centerZ+Math.cos(a)*(spanZ+offset));
     for(let j=0;j<8;j++){
       const r=.32+rng()*.45,b=j*tau/8;
       part(island,farStone,j%2?rock:stone,Math.cos(b)*s*.39,-s*r,Math.sin(b)*s*.39,s*r,s*1.27*r,s*r);
@@ -186,25 +257,85 @@ export function ruins(scene:T.Scene,g:AetherfallGame){
         part(island,farStone,rock,(j-1)*s*.42,0,0,s*.52,height,s*.52);
         part(island,'jewel',accent,(j-1)*s*.42,0,s*.38,.25,height*.76,.134);
       }
-    }else crystalGrove(island,0,0,0,s*2.81);
+    }
   }
   batch(far);
   far.traverse(o=>{if(o instanceof T.Mesh)o.castShadow=o.receiveShadow=false;});
-  arch(world,0,-2.6,-25,5.34,10.34);
-  for(const s of [-1,1]){
-    for(let j=0;j<4;j++){
-      const z=-16+j*10,x=s*(25+j%2*2);
+  const gate=g.world.portal;
+  arch(world,gate.x,gate.y-2.6,gate.z-8,5.34,10.34);
+  if(sky||ember)for(const side of [-1,1]){
+    const edge=side<0 ? Math.min(minX-2,-25) : Math.max(maxX+2,25);
+    for(let z=minZ+6;z<maxZ;z+=12){
+      const y=sky&&campaign?Math.max(0,Math.min(10,-z*.16)):0;
       if(sky){
-        pillar(world,x,-12,z,17+rng()*7,1.29);
-        if(j<3)part(world,new T.TorusGeometry(5,.779,12,24,Math.PI),chalk,x,6,z+5).rotation.y=Math.PI/2;
-      }else if(ember){
-        pillar(world,x,-9,z,17,1.27);
-        crystalGrove(world,x,8,z,3.77);
-      }else crystalGrove(world,x,-2,z,12);
+        pillar(world,edge,y-12,z,17+rng()*7,1.29);
+        part(world,new T.TorusGeometry(6,.779,10,24,Math.PI),chalk,edge,y+6,z+6).rotation.y=Math.PI/2;
+      }else{
+        pillar(world,edge,-9,z,17,1.27);
+        crystalGrove(world,edge,8,z,3.77);
+      }
     }
-    // Broken, freestanding colonnades framing the far shore.
     for(let i=0;i<3;i++){
-      pillar(world,s*(9.1+i*1.95),-10,-21+i*3.7,15.5+rng()*5,.74);
+      pillar(world,side*(12+i*2.6),gate.y-10,gate.z-7+i*2,15.5+rng()*5,.74);
+    }
+  }
+
+  if(campaign&&sky) {
+    // Temple portico, missing voussoirs on the broken viaduct, and the
+    // exposed sail drives that fed the two surviving columns of wind.
+    for(const side of [-1,1]) {
+      for(const z of [2.3,8,16])pillar(world,side*9.9,-.06,z,6.4,.54);
+      part(world,'trim',chalk,side*9.9,6.6,9,1.9,.6,16);
+      part(world,'trim',gild,side*9.9,6.91,9,1.96,.13,16.1);
+      for(let i=0;i<2;i++) {
+        const wind=g.world.winds[i];
+        const z=wind.z-5, y=wind.y+wind.height-5, x=side*(i?12:10);
+        pillar(world,x,y-17,z,17,.92);
+        for(let j=0;j<7-i*2;j++){
+          const a=.16*j;
+          const block=part(world,'trim',j%4?chalk:gild,x-side*5*(1-Math.cos(a)),y+.6+5*Math.sin(a),z,1.13,.76,1.39);
+          block.rotation.z=side*a;
+        }
+        ivy(world,x,y,z+.85,1.39);
+      }
+    }
+    for(const [x,y,z,r] of [[-15,6,-27,5.8],[17,11,-45,7.4],[-15,15,-66,6.1]]) {
+      pillar(world,x,y-25,z-1,25,1.18);
+      const drive=group(scene,x,y,z);
+      drive.rotation.y=-Math.sign(x)*.43;
+      const wheel=group(drive);
+      wheel.name='windmill-gear';
+      gears.push(wheel);
+      part(wheel,new T.TorusGeometry(r*.67,.23,8,48),bronze);
+      part(wheel,'ring',gild,0,0,.11,r*.64);
+      part(wheel,'ring',accent,0,0,.14,r*.23);
+      part(wheel,'pillar',gild,0,0,0,.73,1.9,.73).rotation.x=Math.PI/2;
+      for(let j=0;j<36;j++) {
+        const spoke=group(wheel);
+        spoke.rotation.z=j*tau/36;
+        part(spoke,'trim',gild,0,r*.71,0,.38,.63,.48);
+        if(j%6)continue;
+        part(spoke,'box',bronze,0,r*.52,0,.19,r,.21);
+        part(spoke,banner,cloth,-r*.121,r*.97,.13,r*.25,r*.62,.48);
+        part(spoke,'jewel',yellow,.01,r*.92,.12,.072,.49,.075);
+      }
+      batch(wheel);
+    }
+  }
+  if(campaign&&ember) {
+    const arena=g.world.arena!;
+    for(const side of [-1,1]){
+      for(const z of [-44,-33,-13,-5,3]) {
+        pillar(world,side*7.6,-9,z,15,.89);
+        part(world,'jewel',accent,side*7.6,6.9,z,.42,1.29,.42);
+        part(world,banner,cloth,side*7.4,5.5,z+1,.96,3.7,.45);
+      }
+    }
+    for(let j=1;j<16;j++) {
+      const a=j*tau/16;
+      const x=Math.sin(a)*21,z=arena.z+Math.cos(a)*21;
+      pillar(world,x,-10,z,j%2?17:22,1.46);
+      part(world,'jewel',mineral,x,j%2?8:13,z,.64,2.5,.64);
     }
   }
 
@@ -255,7 +386,8 @@ export function ruins(scene:T.Scene,g:AetherfallGame){
   if(sky && g.mode!=='tower' && g.mode!=='rush'){
     for(const side of [-1,1]){
       tree(world,side*11.4,0,.28,1.42,side<0);
-      tree(world,side*10.75,g.mode==='daily'?0:.7,g.mode==='daily'?-5:-7.6,1.08,side>0);
+      if(campaign) tree(world,side*8.6,10.55,-82,1.12,side>0);
+      else tree(world,side*10.75,0,-5,1.08,side>0);
       tree(world,side*11.53,0,15.28,1.15,side>0);
     }
     const petals=surface('cloth',0xffdb82);
@@ -270,5 +402,6 @@ export function ruins(scene:T.Scene,g:AetherfallGame){
       }
     }
   }
-  return {world,platform,stone,rock,chalk,gild,bronze,accent,yellow,mineral,shade,sky,ember,rocks};
+  const turn=(time:number)=>gears.forEach((wheel,i)=>wheel.rotation.z=time*(i%2?-.19:.23));
+  return {world,turn,platform,stone,rock,chalk,gild,bronze,accent,yellow,mineral,shade,sky,ember,rocks};
 }

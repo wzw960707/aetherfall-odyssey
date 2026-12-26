@@ -19,8 +19,11 @@ export function bindTouch(
   let centerX = 0, centerY = 0, radius = 1;
 
   function steer(e: PointerEvent, game: AetherfallGame) {
-    const dx = (e.clientX - centerX) / radius;
-    const dz = (centerY - e.clientY) / radius;
+    let dx = (e.clientX - centerX) / radius;
+    let dz = (centerY - e.clientY) / radius;
+    // Fractional CSS centres and finger jitter accumulate over long bridges.
+    if (Math.abs(dx)<.04*Math.abs(dz)) dx=0;
+    if (Math.abs(dz)<.04*Math.abs(dx)) dz=0;
     const length = Math.hypot(dx, dz);
     const scale = clamp((length - 0.12) / 0.88, 0, 1) / (length || 1);
     game.stick.x = dx * scale;

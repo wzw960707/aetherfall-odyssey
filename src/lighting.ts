@@ -4,11 +4,17 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
 // Capture just the static surroundings. Including the actors here would bake
 // their initial positions into the metal and crystal reflections.
-export function skyProbe(renderer: T.WebGLRenderer, sky: T.Mesh, peaks: T.Mesh) {
+export function skyProbe(renderer: T.WebGLRenderer, sky: T.Mesh, peaks?: T.Mesh) {
   const scene = new T.Scene();
   const dome = sky.clone(false);
   dome.position.set(0, 0, 0);
-  scene.add(dome, peaks.clone(false));
+  dome.visible = true;
+  scene.add(dome);
+  if(peaks) {
+    const ridges=peaks.clone(false);
+    ridges.position.set(0,0,0);
+    scene.add(ridges);
+  }
   const cube = new T.WebGLCubeRenderTarget(128, { type: T.HalfFloatType });
   const generator = new T.PMREMGenerator(renderer);
   const camera = new T.CubeCamera(0.1, 200, cube);

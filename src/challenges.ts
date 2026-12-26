@@ -1,4 +1,4 @@
-import { floor, layout, point, randomSequence, wind, type Layout } from './levels';
+import { emptyLayout, floor, layout, point, randomSequence, wind, type Layout } from './levels';
 import { blessings, type Affix, type Blessing } from './progression';
 import type { Boss } from './types';
 
@@ -24,17 +24,18 @@ export function towerRoom(seed: number, depth: number): Room {
 export function towerLayout(seed: number, depth: number, room: Room): Layout {
   if(room==='shop'||room==='event') {
     // The same radial boundary is used for movement, the minimap and the mesh.
-    return {floors:[{...floor(0,0,0,38,38),radius:19}],portal:point(0,0,-16),
-      nodes:[],foes:[],winds:[],items:[]};
+    return { ...emptyLayout({minX:-19,maxX:19,minZ:-19,maxZ:19}),
+      floors:[{...floor(0,0,0,38,38),radius:19,sanctuary:true}] };
   }
   const rng = randomSequence(seed + depth*727);
   const side = rng() < 0.5 ? -1 : 1;
   const offset = side * (2 + Math.floor(rng()*3));
   const y = room==='boss' ? 0 : Math.floor(rng()*3)*0.35;
   const world: Layout = {
+    ...emptyLayout({minX:-18,maxX:18,minZ:-23,maxZ:23}),
     floors: [floor(0,0,14,12,10),floor(offset,y,3,12+Math.floor(rng()*4),10),
       floor(0,0,-10,room==='boss'?26:18,16)],
-    portal:point(0,0,-16), items:[], nodes:[], foes:[], winds:[wind(-side*5,8.6)],
+    winds:[wind(-side*5,8.6)],
   };
   // A stable stepping stone and an optional risky route to a bonus.
   world.floors.push(floor(side*2,y/2,8.5,4,1.1),

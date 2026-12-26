@@ -87,7 +87,33 @@ export async function mobile(open, url, output) {
   await p.waitForSelector('#hud:not([inert])');
   await p.tap('#pause-btn');
   await p.tap('#pause-title');
-  // Walk the same final stretch as the keyboard test using touch alone.
+  // Resume at the first takeoff ledge. Both fingers stay down through the
+  // two climbs, including the landing on the island between the columns.
+  await p.evaluate(() => {
+    const key = 'aetherfall-save-v1', data = JSON.parse(localStorage.getItem(key));
+    data.checkpoint = {index:0,activated:[0,1],camp:1,guards:true,defeated:[0,1,2,3,4],elapsed:20};
+    data.settings.quality = 'low';
+    localStorage.setItem(key, JSON.stringify(data));
+  });
+  await p.reload();
+  await p.tap('#start-btn');
+  await p.waitForFunction(()=>document.querySelector('#objective-hint').textContent.includes('断桥'));
+  const launchStick=await center('#move-stick',1);
+  const jump=await center('#ability-Space',2);
+  await touch('touchStart',launchStick,jump);
+  await touch('touchMove',{...launchStick,y:launchStick.y-40},jump);
+  await p.waitForFunction(()=>document.querySelector('#objective-hint').textContent.includes('环形祭坛') ||
+    !document.querySelector('#boss-hud').hidden);
+  await p.waitForSelector('#boss-hud');
+  await touch('touchEnd');
+  const flight=await p.evaluate(()=>JSON.parse(localStorage.getItem('aetherfall-save-v1')).checkpoint);
+  assert.deepEqual(flight.activated,[0,1,2]);
+  assert.equal(flight.falls,0);
+  assert.match(await p.textContent('#boss-name'),/星门守卫/);
+  await p.tap('#pause-btn');
+  await p.tap('#pause-title');
+  // A legacy clear resumes at the ring altar. Exercise the whole north
+  // bridge and high terrace, including a small thumb offset at the gate.
   await p.evaluate(() => {
     const key = 'aetherfall-save-v1', data = JSON.parse(localStorage.getItem(key));
     data.checkpoint = { index:0, activated:[0,1,2], defeated:[0,1,2,3,4], elapsed:40 };
@@ -97,12 +123,27 @@ export async function mobile(open, url, output) {
   await p.reload();
   await p.tap('#start-btn');
   await p.waitForFunction(() => document.querySelector('#objective-title').textContent === '穿过星门');
-  await touch('touchStart', stick);
-  await touch('touchMove', north);
-  await p.waitForSelector('#interact[data-input="KeyE"]');
+  assert.match(await p.textContent('#objective-hint'), /光桥/);
+  const altarStick = await center('#move-stick', 1);
+  await touch('touchStart', altarStick);
+  await touch('touchMove', {...altarStick, x:altarStick.x+2, y:altarStick.y-40});
+  await p.waitForFunction(() => document.querySelector('#objective-hint').textContent.includes('穿过星门'));
+  const enter=p.locator('#interact[data-input="KeyE"]', {hasText:'穿过星门'});
+  await enter.waitFor({state:'visible'});
+  // Keep pushing for several frames after the prompt appears. A passing
+  // prompt while running off the far edge would not be tappable.
+  await p.evaluate(async()=>{
+    for(let i=0;i<6;i++)await new Promise(requestAnimationFrame);
+  });
   await touch('touchEnd');
+  await p.waitForFunction(()=>!document.querySelector('#move-stick i').style.transform);
+  assert.ok(await enter.isVisible(), 'portal interaction survived joystick release');
+  const arrival=await p.evaluate(()=>JSON.parse(localStorage.getItem('aetherfall-save-v1')).checkpoint);
+  assert.ok(arrival.camp>=0,'landed on the northern terrace');
+  assert.equal(arrival.falls,0);
   await layout(p);
-  await p.tap('#interact');
+  await shot('phone-gate');
+  await enter.tap();
   await p.waitForSelector('#result-screen');
   assert.equal(await p.evaluate(() => JSON.parse(localStorage.getItem('aetherfall-save-v1')).level), 1);
   await p.tap('#pause-title');
@@ -123,5 +164,5 @@ export async function mobile(open, url, output) {
     await layout(p);
   }
   await p.close();
-  console.log('Touch camera, multi-touch, cancellation, lock, heavy attack, pause, portal and responsive HUD verified');
+  console.log('Touch camera, multi-touch, cancellation, lock, heavy attack, pause, both wind columns, portal and responsive HUD verified');
 }

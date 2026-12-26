@@ -1300,3 +1300,17 @@ nav button:not(.primary) {height:clamp(36px,5.55vh,64px)}
   .touch .title-card nav button {height:44px}
   .touch #title-combo .combo-guide {margin-top:5px}
 }
+
+#inscription {
+  top: 40%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(82vw, 25em);
+  padding: 1.1em 1.6em;
+  line-height: 1.8;
+  letter-spacing: .08em;
+  text-align: center;
+  color: #fff2cc;
+  border-block: 1px solid #edd794ac;
+  background: linear-gradient(90deg, transparent, #0b192cf5 9%, #0b192cf5 91%, transparent);
+}

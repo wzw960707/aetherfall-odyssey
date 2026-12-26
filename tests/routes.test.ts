@@ -43,6 +43,22 @@ function exit(g: AetherfallGame) {
   tap(g, 'KeyE');
   expect(g.save.shards).toBe(shards);
 }
+function glide(g: AetherfallGame, z: number) {
+  g.yaw=0;
+  g.press('Space');
+  g.press('KeyW');
+  let lifted=false;
+  for(let i=0;i<240 && g.player.z>z+.5;i++) {
+    tick(g);
+    lifted ||= g.updraft;
+  }
+  g.release('KeyW');
+  g.release('Space');
+  tick(g,45);
+  expect(lifted).toBe(true);
+  expect(g.ground,JSON.stringify(g.player)).toBeTruthy();
+  expect(g.falls).toBe(0);
+}
 function sky(s: SaveData) {
   const g = new AetherfallGame(s, 0);
   walk(g, -6, 9);
@@ -51,6 +67,11 @@ function sky(s: SaveData) {
   expect(g.world.floors[2].active).toBe(true);
   walk(g, 0, 0.5);
   walk(g, 0, -10);
+  glide(g,-29);
+  glide(g,-56);
+  expect(g.current).toBe(3);
+  expect(g.ground).toBe(g.world.altar);
+  walk(g,0,-74);
   exit(g);
   expect(g.falls).toBe(0);
 }
@@ -73,9 +94,34 @@ function crystal(s: SaveData) {
   mine();
   walk(g, -8, -4);
   walk(g, -7, -9, true);
-  walk(g, 0, -11);
+  walk(g, 0, -14);
+  expect(g.current).toBe(4);
+  expect(g.world.floors.find(f=>f.bridge)?.active).toBe(false);
+  g.yaw=0;
+  tap(g,'KeyR');
+  tick(g,100);
+  expect(g.world.floors.find(f=>f.bridge)?.active).toBe(true);
+  walk(g,0,-41);
+  walk(g,0,-57);
+  expect(g.ground?.y).toBeCloseTo(8.3);
   mine();
   exit(g);
+  expect(g.falls).toBe(0);
+}
+function gallery(g: AetherfallGame) {
+  walk(g,0,-13);
+  const raft=g.world.floors.find(f=>f.ferry)!;
+  function dock(z:number) {
+    for(let i=0;i<510 && Math.abs(raft.z-z)>.01;i++)tick(g);
+    expect(raft.z).toBeCloseTo(z);
+  }
+  dock(-18);
+  walk(g,0,-18);
+  expect(g.ground).toBe(raft);
+  dock(-28);
+  walk(g,0,-33);
+  walk(g,0,-51);
+  expect(g.ground).toBe(g.world.arena);
   expect(g.falls).toBe(0);
 }
 function duel(g: AetherfallGame, date?: Date, guards=false) {
@@ -113,6 +159,7 @@ it('clears all three story regions from a new save using movement, combat and in
   crystal(s);
   expect(s.level).toBe(2);
   const g = new AetherfallGame(s, 2);
+  gallery(g);
   expect([...duel(g)]).toEqual([1, 2, 3]);
   exit(g);
   expect(s.cleared).toEqual(['sky', 'crystal', 'ember']);
@@ -122,19 +169,42 @@ it('clears all three story regions from a new save using movement, combat and in
 it('leads a player following the gold marker across the light bridge without a fall', () => {
   const g = new AetherfallGame(loadSave(), 0);
   g.press('KeyW');
-  for (let frame = 0; frame < 600 && !g.finished && !g.falls; frame++) {
-    if(g.squadActive && g.squad.length) {
+  for (let frame = 0; frame < 1800 && !g.finished && !g.falls; frame++) {
+    if(g.squadActive && g.squad.length && g.player.z<-72) {
       g.release('KeyW');
       duel(g,undefined,true);
       g.press('KeyW');
     }
-    const goal = g.objective.pos;
+    const {hint,pos:goal} = g.objective;
+    if(hint.includes('按住跳跃') && goal.z < g.player.z && g.player.z<-9)g.press('Space');
+    if(!hint.includes('按住跳跃') && g.ground)g.release('Space');
     g.yaw = Math.atan2(goal.x - g.player.x, g.player.z - goal.z);
     if (g.ready && g.prompt) tap(g, 'KeyE');
     tick(g);
   }
   expect(g.falls).toBe(0);
   expect(g.finished).toBe(true);
+});
+it.each(['story','veteran'] as const)('rides both columns with one sustained jump and thumb input in %s',mode=>{
+  for (const speed of [.5,.7,.88,1]) {
+    const g=new AetherfallGame(loadSave(),0,mode,new Date(),false,15);
+    walk(g,-6,9);
+    walk(g,6,3);
+    walk(g,0,.5);
+    walk(g,0,-9);
+    g.yaw=0;
+    g.stick.z=speed;
+    g.press('Space');
+    const columns=new Set();
+    for(let i=0;i<1000 && !g.falls && g.current<3;i++){
+      tick(g);
+      if(g.updraft)columns.add(g.player.z < -25 ? 'north' : 'south');
+    }
+    expect(columns.size).toBe(2);
+    expect(g.falls).toBe(0);
+    expect(g.current,'stick '+speed+' '+JSON.stringify(g.player)).toBe(3);
+    expect(g.ground).toBe(g.world.altar);
+  }
 });
 it('extracts after twelve seeded enemies, pays the daily bonus once, and handles UTC rollover', () => {
   const s = loadSave();
@@ -163,16 +233,38 @@ it('permits elite replays without overriding the current story checkpoint', () =
   const cp = structuredClone(s.checkpoint);
   const g = new AetherfallGame(s, 2, 'veteran');
   expect(g.boss!.hp).toBe(609);
+  gallery(g);
   duel(g);
   exit(g);
   expect(s.veteran).toContain('ember');
   expect(s.checkpoint).toEqual(cp);
 });
-it('can reach every secret island by controlled double jump without altering coordinates', () => {
+function explore(g:AetherfallGame) {
+  const {chest,tablet,inscription}=g.world.secrets[0];
+  walk(g,chest.x,chest.z);
+  expect(g.ground?.y).toBe(chest.y);
+  expect(g.prompt).toContain('宝箱');
+  const before=g.save.shards;
+  tap(g,'KeyE');tap(g,'KeyE');
+  expect(g.save.shards).toBe(before+75);
+  walk(g,tablet.x,tablet.z);
+  expect(g.prompt).toContain('石碑');
+  tap(g,'KeyE');
+  expect(g.inscription).toBe(inscription);
+  tap(g,'KeyE');
+  expect(g.inscription).toBeUndefined();
+  g.checkpoint();
+  const restore=new AetherfallGame(loadSave(JSON.stringify(g.save)),g.index,'story',new Date(),true);
+  expect(restore.world.secrets[0].opened).toBe(true);
+  expect(g.falls).toBe(0);
+}
+it('reaches the relics, launches to all three secret ledges and interacts without altering coordinates', () => {
   const s = loadSave();
+  s.level=2;
   const a = new AetherfallGame(s, 0);
   walk(a, 11.6, 5);
   walk(a, 19.8, 5, true);
+  explore(a);
   const b = new AetherfallGame(s, 1);
   walk(b, -7, 6);
   walk(b, -7, 0, true);
@@ -180,9 +272,11 @@ it('can reach every secret island by controlled double jump without altering coo
   walk(b, -8, -10, true);
   walk(b, -12.4, -13);
   walk(b, -20, -13, true);
+  explore(b);
   const c = new AetherfallGame(s, 2);
   walk(c, 6, 11);
   walk(c, 14, 11, true);
+  explore(c);
   expect(s.discovered).toEqual(['sky', 'crystal', 'ember']);
   expect(s.achievements).toContain('explorer');
 });

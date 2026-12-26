@@ -28,21 +28,7 @@ const domeFragment = `
     vec3 col = mix(edge,zenith,1.-exp(-alt*3.95));
     float forwardScatter = exp(-r*3.5);
     col += sunColor * (0.4*forwardScatter + .52*exp(-r*11.));
-    #ifdef NIGHT
-      vec2 stars = d.xz / max(.01,1.+d.y) * 165.;
-      vec2 cell = floor(stars);
-      float seed = fract(sin(dot(cell,vec2(9.42,48.16)))*16742.);
-      float star = (1.-smoothstep(.01,.2,length(fract(stars)-.5))) * step(.93,seed);
-      col += star * (.68+.32*sin(25.*seed+time*1.7)) * smoothstep(.05,.4,d.y);
-      float longitude = atan(d.z,d.x) / 6.283185307;
-      float arc = .38 + .088*sin(longitude*50.26548246+time*.23) + density(vec2(longitude*3.+time*.006,.1))*.2;
-      float curtains = density(vec2(longitude*11.-time*.007,.26+d.y*.06));
-      col += mix(vec3(.015,.64,.52),vec3(.41,.085,1.),curtains) * curtains *
-        smoothstep(arc-.11,arc,d.y)*exp(-abs(d.y-arc)*5.);
-      col += sunColor*(1.-smoothstep(.055,.056,r))*(.73+density(d.xy*2.8))*1.8;
-    #else
-      col += sunColor*(1.-smoothstep(.039,.041,r))*5.;
-    #endif
+    col += sunColor*(1.-smoothstep(.039,.041,r))*5.;
 
     // March the cloud deck from its lit surface towards the observer.
     // The periodic density atlas stores six octaves and a sun-facing gradient.
@@ -53,9 +39,6 @@ const domeFragment = `
     #ifdef EMBER
       threshold -= .09;
     #endif
-    #ifdef NIGHT
-      threshold += .09;
-    #endif
     vec3 scatter = vec3(0.);
     for (int i=0;i<4;i++) {
       float t = float(i);
@@ -64,9 +47,7 @@ const domeFragment = `
       float billow = sampleCloud.x + .23*(density(uv*3.8 + time*.0009)-.5);
       float opacity = smoothstep(threshold,threshold+.19,billow)*.69;
       float shine = clamp(sampleCloud.y*1.28 + .5*(.61-billow)+forwardScatter*.46,0.,1.);
-      #ifdef NIGHT
-        vec3 body = mix(vec3(.038,.022,.12),vec3(.24,.16,.52),shine);
-      #elif defined(EMBER)
+      #ifdef EMBER
         vec3 body = mix(vec3(.06,.017,.043),vec3(.65,.14,.052),shine);
       #else
         vec3 body = mix(vec3(.28,.48,.76),vec3(1.54,1.32,1.07),shine);
@@ -77,10 +58,8 @@ const domeFragment = `
     float deck = smoothstep(.005,.12,alt);
     col = col*(1.-coverage*deck) + scatter*deck;
     col += sunColor * (1.6*exp(-r*27.) + forwardScatter*.32*coverage);
-    #ifndef NIGHT
-      float streak = density(vec2(atan(d.y-light.y,d.x-light.x)*1.273239545,.71+time*.002));
-      col += sunColor*forwardScatter*streak*.22;
-    #endif
+    float streak = density(vec2(atan(d.y-light.y,d.x-light.x)*1.273239545,.71+time*.002));
+    col += sunColor*forwardScatter*streak*.22;
     if (d.y<0.) col=mix(col,edge,.42);
     gl_FragColor = vec4(col,1.);
     #include <tonemapping_fragment>
@@ -111,9 +90,9 @@ function cloudField() {
 
 // Broken, overlapping ridgelines with snow catching on sunward slopes.
 function mountains(scene:T.Scene, index:number) {
-  const sky=index===0, ember=index===2;
-  const mist=new T.Color(sky?0xadd5ef:ember?0xd55236:0x7164b5);
-  const foot=new T.Color(sky?0x5375a0:ember?0x40172b:0x20163b);
+  const sky=index===0;
+  const mist=new T.Color(sky?0xadd5ef:0xd55236);
+  const foot=new T.Color(sky?0x5375a0:0x40172b);
   const tint=new T.Color();
   const geometry=new T.BufferGeometry();
   const positions:number[]=[], colors:number[]=[], indices:number[]=[];
@@ -146,28 +125,145 @@ function mountains(scene:T.Scene, index:number) {
   return peaks;
 }
 
+// The cavern has its own lighting and reflection capture. It never allocates
+// a weather texture, cloud dome, distant mountains or outdoor shadow light.
+function cavernAir(scene:T.Scene,g:AetherfallGame) {
+  const {minX,maxX,minZ,maxZ}=g.world.bounds;
+  const middle=(minZ+maxZ)/2;
+  const time={value:g.elapsed};
+  scene.background=new T.Color(0x0c0920);
+  scene.fog=new T.FogExp2(0x19163e,.029);
+  scene.environmentIntensity=.43;
+  const wash=new T.HemisphereLight(0xbaafff,0x7048b8,1.12);
+  const lantern=new T.PointLight(0x91edff,19,14,1.45);
+  const bounce=new T.PointLight(0xff89de,12,16,1.4);
+  scene.add(wash,lantern,bounce);
+
+  // A dark, faceted radiance field for metal and refractive crystal.
+  const geo=new T.IcosahedronGeometry(92,3);
+  const vertices=geo.getAttribute('position');
+  const colors=[],tint=new T.Color();
+  for(let i=0;i<vertices.count;i++) {
+    const y=vertices.getY(i)/92;
+    tint.setHex(y>.4 ? 0x987bff : 0x3c255e);
+    if (Math.sin(vertices.getX(i))>.87) tint.setHex(0x78e2ff);
+    colors.push(tint.r,tint.g,tint.b);
+  }
+  geo.setAttribute('color',new T.Float32BufferAttribute(colors,3));
+  const probe=new T.Mesh(geo,new T.MeshBasicMaterial({vertexColors:true,side:T.BackSide}));
+  probe.visible=false;
+  scene.add(probe);
+
+  const shafts=new T.ShaderMaterial({
+    transparent:true,blending:T.AdditiveBlending,depthWrite:false,
+    uniforms:{time},
+    vertexShader:`
+      varying vec2 vUv;
+      varying float fade;
+      void main(){
+        vUv=uv;
+        vec4 eye=modelViewMatrix*vec4(position,1.);
+        fade=abs(dot(normalize(normalMatrix*normal),normalize(eye.xyz)));
+        fade*=smoothstep(1.,6.,-eye.z)*(1.-smoothstep(22.,46.,-eye.z));
+        gl_Position=projectionMatrix*eye;
+      }`,
+    fragmentShader:`
+      uniform float time;
+      varying float fade;
+      varying vec2 vUv;
+      void main(){
+        float striation=.85+.1*sin(44.*vUv.x+time*.28)+.05*sin(135.*vUv.x);
+        float intensity=fade*fade*striation*smoothstep(0.,.55,vUv.y)*.18;
+        gl_FragColor=vec4(mix(vec3(.23,.36,.98),vec3(.22,1.,1.),vUv.y),intensity);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`
+  });
+  const cone=new T.CylinderGeometry(.35,4.1,30,32,1,true);
+  for(let i=0,z=maxZ-13;z>minZ;z-=13,i++){
+    const beam=new T.Mesh(cone,shafts);
+    beam.name='cave-light-shaft';
+    beam.position.set(i%2?-5:6,12,z);
+    beam.rotation.z=i%2?.29:-.29;
+    beam.rotation.x=.13;
+    scene.add(beam);
+  }
+  const rng=randomSequence(508);
+  const spores=new T.BufferGeometry();
+  const data=Float32Array.from({length:3*Math.ceil(20*(maxZ-minZ))},()=>rng());
+  spores.setAttribute('position',new T.BufferAttribute(data,3));
+  const dust=new T.Points(spores,new T.ShaderMaterial({
+    transparent:true,blending:T.AdditiveBlending,depthWrite:false,
+    uniforms:{time,span:{value:new T.Vector3(maxX-minX,21,maxZ-minZ)}},
+    vertexShader:`
+      uniform vec3 span;
+      uniform float time;
+      varying float alpha;
+      varying float seed;
+      void main(){
+        vec3 p=(position-.5)*span;
+        seed=position.x;
+        p.y+=1.25*sin(time*.53+position.z*40.);
+        p.x+=.8*cos(time*.35+position.y*70.);
+        vec4 eye=modelViewMatrix*vec4(p,1.);
+        alpha=(.55+.43*sin(2.3*time+seed*31.))*(1.-smoothstep(10.,32.,-eye.z));
+        gl_Position=projectionMatrix*eye;
+        gl_PointSize=clamp(82./max(1.,-eye.z),1.5,12.);
+      }`,
+    fragmentShader:`
+      varying float alpha;
+      varying float seed;
+      void main(){
+        float r=length(gl_PointCoord-.5);
+        vec3 col=mix(vec3(.13,1.,.72),vec3(.68,.49,1.),seed);
+        gl_FragColor=vec4(col*2.,alpha*(1.-smoothstep(.02,.48,r)));
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`
+  }));
+  dust.position.set((minX+maxX)/2,7,middle);
+  dust.frustumCulled=false;
+  dust.name='glow-spores';
+  scene.add(dust);
+  return {
+    sun:undefined, heat:()=>0,
+    probe:(renderer:T.WebGLRenderer)=>skyProbe(renderer,probe),
+    update(){
+      time.value=g.elapsed;
+      const p=g.player;
+      lantern.position.set(p.x+2,p.y+4.5,p.z+1.5);
+      bounce.position.set(p.x-4,p.y+3,p.z-6);
+    }
+  };
+}
+
 let weather: T.DataTexture | undefined;
 export function atmosphere(scene:T.Scene,g:AetherfallGame) {
+  if (g.index===1) return cavernAir(scene,g);
+  const {minZ,maxZ,minX,maxX}=g.world.bounds;
+  const depth=maxZ-minZ, width=maxX-minX;
+  const middle=(minZ+maxZ)/2;
   const sky=g.index===0, ember=g.index===2;
-  const edge=new T.Color(sky?0xffe3b0:ember?0xff7841:0x756ab9);
-  const fog=new T.Color(sky?0xacd4ec:ember?0xba4634:0x6660b4);
+  const edge=new T.Color(sky?0xffe3b0:0xff7841);
+  const fog=new T.Color(sky?0xacd4ec:0xba4634);
   scene.background=edge;
-  scene.fog=new T.FogExp2(fog,sky?.018:ember?.024:.022);
-  scene.environmentIntensity=sky?.42:ember?.24:.3;
+  scene.fog=new T.FogExp2(fog,sky?.018:.024);
+  scene.environmentIntensity=sky?.42:.24;
   const time={value:0};
   const dome=new T.Mesh(new T.SphereGeometry(170,40,24),new T.ShaderMaterial({
     side:T.BackSide,depthWrite:false,
-    defines:sky?{}:ember?{EMBER:1}:{NIGHT:1},
+    defines:sky?{}:{EMBER:1},
     uniforms:{time,weather:{value:weather??=cloudField()},edge:{value:edge},
-      zenith:{value:new T.Color(sky?0x0955ac:ember?0x240f27:0x060623)},
-      sunColor:{value:new T.Color(sky?0xffd38e:ember?0xff5c21:0x8fefff)}},
+      zenith:{value:new T.Color(sky?0x0955ac:0x240f27)},
+      sunColor:{value:new T.Color(sky?0xffd38e:0xff5c21)}},
     vertexShader:domeVertex,fragmentShader:domeFragment
   }));
   dome.renderOrder=99;
   scene.add(dome);
   const peaks=mountains(scene,g.index);
-  const hemi=new T.HemisphereLight(sky?0xcce7ff:ember?0xd196be:0xa190ff,sky?0x8885a4:ember?0xff4523:0x604bb1,sky?1.06:1.0);
-  const sun=new T.DirectionalLight(sky?0xffe3b2:ember?0xff9557:0x95ddff,sky?3.2:2.85);
+  peaks.position.z=middle;
+  const hemi=new T.HemisphereLight(sky?0xcce7ff:0xd196be,sky?0x8885a4:0xff4523,sky?1.06:1.0);
+  const sun=new T.DirectionalLight(sky?0xffe3b2:0xff9557,sky?3.2:2.85);
   sun.position.set(19,24,-17);
   const cam=sun.shadow.camera;
   cam.left=cam.bottom=-20;
@@ -177,7 +273,7 @@ export function atmosphere(scene:T.Scene,g:AetherfallGame) {
   sun.shadow.normalBias=.018;
   sun.shadow.bias=-.00022;
   scene.add(hemi,sun,sun.target);
-  const rim = new T.DirectionalLight(sky?0x93d5ff:ember?0xffab7c:0xc58bff,sky?1.06:1.34);
+  const rim = new T.DirectionalLight(sky?0x93d5ff:0xffab7c,sky?1.06:1.34);
   rim.position.set(-6,4,5);
   scene.add(rim);
 
@@ -194,7 +290,7 @@ export function atmosphere(scene:T.Scene,g:AetherfallGame) {
     for(let i=0;i<uv.count;i++)uv.setXY(i,uv.getX(i)*15,uv.getY(i)*15);
     const sea=new T.Mesh(plane,lava);
     sea.rotation.x=-Math.PI/2;
-    sea.position.y=-5.8;
+    sea.position.set(0,-5.8,middle);
     scene.add(sea);
   }
 
@@ -203,11 +299,12 @@ export function atmosphere(scene:T.Scene,g:AetherfallGame) {
   const points=Float32Array.from({length:3*2400},()=>random());
   geometry.setAttribute('position',new T.BufferAttribute(points,3));
   const motes=new T.Points(geometry,new T.ShaderMaterial({
-    uniforms:{time,tint:{value:new T.Color(ember?0xff5b12:sky?0xffdf89:0x84faff).multiplyScalar(3)}},
+    uniforms:{time,span:{value:new T.Vector3(width,23,depth)},tint:{value:new T.Color(ember?0xff5b12:0xffdf89).multiplyScalar(3)}},
     defines:ember?{ASH:1}:{},
     transparent:true,blending:T.AdditiveBlending,depthWrite:false,
     vertexShader:`
       uniform float time;
+      uniform vec3 span;
       varying float alpha;
       void main(){
         vec3 p=position;
@@ -219,7 +316,7 @@ export function atmosphere(scene:T.Scene,g:AetherfallGame) {
           p.x+=.012*sin(time*.6+position.z*60.);
         #endif
         alpha=sin(p.y*3.1416)*(.56+.41*sin(time*2.+position.y*155.));
-        vec4 eye=modelViewMatrix*vec4((p-.5)*vec3(46.,18.,46.)+vec3(0.,6.,0.),1.);
+        vec4 eye=modelViewMatrix*vec4((p-.5)*span+vec3(0.,8.,0.),1.);
         gl_Position=projectionMatrix*eye;
         gl_PointSize=clamp(46./max(1.,-eye.z),1.,9.);
       }`,
@@ -232,6 +329,7 @@ export function atmosphere(scene:T.Scene,g:AetherfallGame) {
         #include <colorspace_fragment>
       }`
   }));
+  motes.position.set((minX+maxX)/2,0,middle);
   motes.frustumCulled=false;
   scene.add(motes);
   const sanctuary=!!g.station;
@@ -273,7 +371,8 @@ export function atmosphere(scene:T.Scene,g:AetherfallGame) {
     // Snap to texels to keep distant shadows stable when the player moves.
     const step=40/sun.shadow.mapSize.x;
     const x=Math.round(g.player.x/step)*step, z=Math.round(g.player.z/step)*step;
-    sun.position.set(x+19,24,z-17);
-    sun.target.position.set(x,0,z);
+    const y=Math.round(g.player.y/step)*step;
+    sun.position.set(x+19,y+24,z-17);
+    sun.target.position.set(x,y,z);
   }};
 }

@@ -78,6 +78,10 @@ function parseCheckpoint(
     hits: count(input.hits),
     dodges: count(input.dodges),
     guards: input.guards === true,
+    camp: indices([input.camp])[0],
+    switches: Array.isArray(input.switches) ? indices(input.switches) : undefined,
+    opened: indices(input.opened),
+    broken: indices(input.broken),
   };
 }
 

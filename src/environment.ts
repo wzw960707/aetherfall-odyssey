@@ -74,6 +74,8 @@ export function fracture(base:T.Group,f:Floor) {
 
 export function surroundings(scene:T.Scene,g:AetherfallGame) {
   const rng=randomSequence(1437+g.index);
+  const {minX,maxX,minZ,maxZ}=g.world.bounds;
+  const width=Math.max(-minX,maxX), depth=(maxZ-minZ)/2, centerZ=(maxZ+minZ)/2;
   const winds=g.world.winds.map(w=>{
     const root=group(scene,w.x,w.y,w.z);
     const flow=new T.InstancedMesh(new T.OctahedronGeometry(1),radiance(0xb4ffff,2,.73),80);
@@ -104,11 +106,13 @@ export function surroundings(scene:T.Scene,g:AetherfallGame) {
   const rubble=new T.InstancedMesh(new T.IcosahedronGeometry(1,0),surface('rock',g.level.stone),36);
   const flock=new T.InstancedMesh(new T.OctahedronGeometry(1),radiance(g.level.accent,3),48);
   rubble.name='ruin-fragments';flock.name='distant-lights';
-  scene.add(rubble,flock);
+  if(g.index!==1)scene.add(rubble,flock);
   const debris=Array.from({length:rubble.count},()=>({
-    a:rng()*tau,r:32+rng()*20,h:2+rng()*14,s:.25+rng()*1.3
+    a:rng()*tau,r:9+rng()*20,h:2+rng()*14,s:.25+rng()*1.3
   }));
-  const beacon=group(scene,0,0,-26);
+  const gate=g.world.portal;
+  const beacon=group(scene,gate.x,gate.y,gate.z-8);
+  beacon.visible=g.index!==1 && g.mode!=='rush';
   beacon.name='gate-beacon';
   const glow=radiance(g.level.accent,2,.22);
   part(beacon,'pillar',glow,0,16,0,.53,34,.53);
@@ -137,7 +141,7 @@ export function surroundings(scene:T.Scene,g:AetherfallGame) {
     glow.opacity=.22+.07*Math.sin(t*1.68);
     debris.forEach(({a,r,h,s},i)=>{
       const yaw=a+.008*t;
-      o.position.set(Math.cos(yaw)*r,h+Math.sin(t*.45+i),Math.sin(yaw)*r);
+      o.position.set(Math.cos(yaw)*(width+r),h+Math.sin(t*.45+i),centerZ+Math.sin(yaw)*(depth+r));
       o.rotation.set(a,t*.11+a,a+t*.06);
       o.scale.set(s,s*1.52,s*.68);
       o.updateMatrix();rubble.setMatrixAt(i,o.matrix);
@@ -145,8 +149,8 @@ export function surroundings(scene:T.Scene,g:AetherfallGame) {
     rubble.instanceMatrix.needsUpdate=true;
     for(let i=0;i<flock.count;i++){
       const n=i%12,a=t*.072+Math.floor(i/12)*tau/4-n*.033;
-      const r=32+Math.sin(i*5)*2.5;
-      o.position.set(Math.sin(a)*r,9+Math.sin(a*4+i)*1.25,Math.cos(a)*r);
+      const r=8+Math.sin(i*5)*2.5;
+      o.position.set(Math.sin(a)*(width+r),9+Math.sin(a*4+i)*1.25,centerZ+Math.cos(a)*(depth+r));
       o.rotation.set(0,a,Math.sin(t*6+i)*.65);
       o.scale.set(.2,.059,.085);
       o.updateMatrix();flock.setMatrixAt(i,o.matrix);

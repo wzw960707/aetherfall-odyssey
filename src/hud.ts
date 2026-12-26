@@ -1,6 +1,6 @@
 import { icon } from './icons';
 import { rank, bossNames, affixes } from './progression';
-import { dist } from './levels';
+import { dist, ventCycle } from './levels';
 import type { AetherfallGame, Event } from './game';
 import type { Point } from './types';
 const touch = navigator.maxTouchPoints > 0 || matchMedia('(any-pointer: coarse)').matches;
@@ -19,6 +19,7 @@ export const hudMarkup = `
 <div id="supply-belt" hidden><button data-input="Digit1" aria-label="应急修复液"></button><button data-input="Digit2" aria-label="以太震荡弹"></button></div>
 <div class="radar"><canvas width="300" height="300" id="mini-map"></canvas><div id="zone-name"></div></div>
 <div id="boss-hud"><div id="boss-name"></div><div class="bar"><i id="boss-bar"></i></div></div>
+<div id="inscription" role="status" hidden></div>
 <div id="marker" aria-hidden="true"></div><button id="interact" hidden></button><div id="combo"></div>
 <div id="move-stick" aria-label="拖动摇杆移动"><i></i></div>
 <div class="hotkeys">${(['sword', 'gem', 'sun', 'bolt', 'jump', 'target'] as const).map((symbol, i) => {
@@ -56,13 +57,20 @@ function covered(x: number, y: number) {
 }
 function map(g: AetherfallGame, target: Point) {
   const c = (id('mini-map') as HTMLCanvasElement).getContext('2d')!;
-  c.setTransform(6, 0, 0, 6, 150, 150);
-  c.clearRect(-25, -25, 50, 50);
+  const {minX,maxX,minZ,maxZ} = g.world.bounds;
+  const size = c.canvas.width;
+  // Fit even the corners inside the circular mask. Keep icons legible on
+  // long maps by sizing those in canvas pixels instead of world metres.
+  const scale = (size-20)/Math.hypot(maxX-minX,maxZ-minZ);
+  const unit = 5/scale;
+  c.resetTransform();
+  c.clearRect(0,0,size,size);
+  c.setTransform(scale,0,0,scale,(size-(minX+maxX)*scale)/2,(size-(minZ+maxZ)*scale)/2);
   for (const f of g.world.floors) {
     if (!f.active) continue;
-    c.fillStyle = f.brittle?'#f29960c2':f.lift ? '#76dac8a9' : '#7fa3bd58';
+    c.fillStyle = f.brittle?'#f29960c2':f.lift || f.ferry || f.bridge ? '#76dac8a9' : '#7fa3bd58';
     c.strokeStyle = '#b0d9eb8a';
-    c.lineWidth = 0.2;
+    c.lineWidth = .23*unit;
     if(f.radius) {
       c.beginPath();c.arc(f.x,f.z,f.radius,0,Math.PI*2);c.fill();c.stroke();
       continue;
@@ -73,16 +81,24 @@ function map(g: AetherfallGame, target: Point) {
   function dot(p: Point, color: string, r: number) {
     c.beginPath();
     c.fillStyle = color;
-    c.arc(p.x, p.z, r, 0, Math.PI * 2);
+    c.arc(p.x, p.z, r*unit, 0, Math.PI * 2);
     c.fill();
   }
   function height(p:Point) {
     if(Math.abs(p.y-g.player.y)<.55)return;
     c.fillStyle=p.y>g.player.y?'#fff3ae':'#a1eaff';
-    c.font='bold 3.6px sans-serif';
-    c.fillText(p.y>g.player.y?'▲':'▼',p.x+1.1,p.z+1);
+    c.font='bold '+(3*unit)+'px sans-serif';
+    c.fillText(p.y>g.player.y?'▲':'▼',p.x+unit,p.z+unit);
   }
-  for(const w of g.world.winds)dot(w,'#69ecff91',1.4);
+  for(const w of g.world.winds)dot(w,'#69ecff91',Math.max(1.1,w.radius/unit));
+  for(const pad of g.world.pads)dot(pad,'#71fff4',.92);
+  for(const s of g.world.switches)if(s.hitAt===undefined)dot(s,'#ee83ff',1.1);
+  for(const c of g.world.pillars)if(!c.broken)dot(c,'#8093a7',.62);
+  for(const vent of g.world.vents) {
+    const {phase} = ventCycle(vent,g.elapsed);
+    dot(vent,phase==='cooldown'?'#703f48':phase==='warning'?'#ff483d':'#ffac2c',vent.radius/unit);
+  }
+  for(const s of g.world.secrets)if(!s.opened && dist(s.chest,g.player)<14)dot(s.chest,'#ffd160',.94);
   for (const e of g.livingTargets){dot(e, '#ff7962', e.kind === 'boss' ? 1.5 : 0.84);height(e);}
   for (const item of g.world.items) if (!item.taken && item.kind === 'health') dot(item, '#67fcc2', 0.68);
   for (const node of g.world.nodes) if (node.hp) {
@@ -95,6 +111,7 @@ function map(g: AetherfallGame, target: Point) {
   }
   c.translate(g.player.x, g.player.z);
   c.rotate(g.yaw);
+  c.scale(unit,unit);
   c.fillStyle = '#fff';
   c.beginPath();
   c.moveTo(0, -2.2);
@@ -180,7 +197,9 @@ export function updateHud(g: AetherfallGame, project: Project) {
   set('objective-hint', touch && (g.mode==='story'||g.mode==='veteran') && g.ready && o.pos === g.world.portal
     ? '靠近星门，点按穿过星门'
     : touch && o.hint.includes('按 F')
-      ? '连按两次跳跃登台，重击破矿' : o.hint);
+      ? '连按两次跳跃登台，重击破矿' : touch ? o.hint.replace('按 R','发射能量弹') : o.hint);
+  id('inscription').hidden=!g.inscription;
+  set('inscription',g.inscription??'');
   set(
     'objective-progress',
     (g.mode === 'daily' ? g.score+'分 · ' : g.mode === 'story' ? '主线 · ' : g.mode==='veteran'?'精英 · ':'') + o.count,
@@ -208,8 +227,7 @@ export function updateHud(g: AetherfallGame, project: Project) {
   else delete interact.dataset.input;
   if (touch) {
     id('ability-Tab').setAttribute('aria-pressed', String(!!g.target));
-    set('interact', key === 'KeyE' ? (g.ready ? '穿过星门' : g.station ? prompt.slice(2) : '共鸣踏板') :
-      key === 'KeyF' ? prompt.slice(2) : prompt);
+    set('interact', key ? prompt.includes('按 E') ? '共鸣踏板' : prompt.slice(2) : prompt);
   } else set('interact', prompt);
   id('combo').hidden = g.combo < 2;
   set('combo', g.combo + ' × 连击');
@@ -232,7 +250,7 @@ export function updateHud(g: AetherfallGame, project: Project) {
       ' m',
   );
   id('tips').hidden = g.elapsed > 10 || !!prompt;
-  const mark = project(o.pos, boss ? 4 : 2.4);
+  const mark = project(o.pos, o.pos===boss ? 4 : g.world.switches.some(s=>s===o.pos) ? 1.5 : 2.4);
   const marker = id('marker');
   const x = (mark.x + 1) * 0.5;
   const y = (1 - mark.y) * 0.5;

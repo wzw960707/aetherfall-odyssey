@@ -3,6 +3,7 @@ import * as T from 'three';
 import { atmosphere } from './atmosphere';
 import { batch, flat, fuse, group, lathe, part, place, relief, tube } from './geometry';
 import { gem, radiance, softSpot, surface } from './materials';
+import { mechanisms } from './mechanisms';
 import { ruins } from './ruins';
 import { randomSequence } from './levels';
 import type { AetherfallGame } from './game';
@@ -64,16 +65,18 @@ function seal(p:T.Group,r:number,metal:T.Material,light:T.Material){
 export function landscape(scene:T.Scene,g:AetherfallGame){
   const sky=atmosphere(scene,g);
   const background=surroundings(scene,g);
+  const animateMechanisms=mechanisms(scene,g);
   const cracks: Array<(time:number)=>void>=[];
   const heat=radiance(0xff3c12,2,.1);
   heat.name='phase-rim';
-  const {world,platform,stone,rock,gild,bronze,accent,yellow,mineral,shade,rocks}=ruins(scene,g);
+  const {world,turn,platform,stone,rock,gild,bronze,accent,yellow,mineral,shade,rocks}=ruins(scene,g);
   const rng=randomSequence(170+g.index);
   const bridge=current(g.level.accent,true);
   const tiles=g.world.floors.map(f=>{
-    const moving=f.lift||f.travel||f.bridge||f.brittle;
+    const moving=f.lift||f.travel||f.ferry||f.bridge||f.brittle;
     const base=group(moving?scene:world,f.x,f.y,f.z);
     if(f.bridge){
+      base.name='light-bridge';
       const deck=flat(base,'slab',bridge,0,0,0,1);
       deck.scale.set(f.w,f.d,1);
       for(const side of [-1,1]){
@@ -85,18 +88,26 @@ export function landscape(scene:T.Scene,g:AetherfallGame){
       const floorGeo=new T.CircleGeometry(r,128);
       const uv=floorGeo.getAttribute('uv');
       for(let j=0;j<uv.count;j++)uv.setXY(j,uv.getX(j)*6,uv.getY(j)*6);
-      const pavement=flat(base,floorGeo,surface('ashlar',g.room==='shop'?0xe9c29d:0xb7b4e8),0,0,0,1);
-      pavement.name='sanctuary-floor';
+      const color=f.sanctuary ? g.room==='shop'?0xe9c29d:0xb7b4e8 : g.world.arena?0x64505e:0xd0d8cf;
+      const pavement=flat(base,floorGeo,surface('ashlar',color),0,0,0,1);
+      base.name=f.sanctuary?'sanctuary-floor':g.world.arena?'core-arena':'wind-altar';
       part(base,new T.CylinderGeometry(r,r-.65,1.45,128),stone,0,-.735,0);
-      const glow=radiance(g.room==='shop'?0xffc060:0x94eaff,1.8);
-      for(const radius of [5.8,11.7,r-.62,r-.25])
-        flat(base,new T.RingGeometry(radius-.07,radius,128),radius>18?glow:gild,0,.028,0,1);
+      const glow=radiance(g.room==='shop'?0xffc060:g.level.accent,1.8);
+      if (!f.sanctuary) seal(base,r*.71,gild,glow);
+      pavement.receiveShadow=true;
+      for(const radius of [r*.3,r*.78,r-.62,r-.25])
+        flat(base,new T.RingGeometry(radius-.07,radius,128),radius>r-1?glow:gild,0,.028,0,1);
+      if(g.world.arena) flat(base,new T.RingGeometry(r-.98,r-.73,128),heat,0,.031,0,1);
       for(let j=0;j<24;j++){
-        const a=j*Math.PI/12, x=Math.sin(a)*18.72,z=Math.cos(a)*18.72;
+        const a=j*Math.PI/12, x=Math.sin(a)*(r-.28),z=Math.cos(a)*(r-.28);
+        if(!f.sanctuary && Math.abs(x)<3)continue;
         part(base,'pillar',bronze,x,.34,z,.28,.74,.28);
         part(base,'jewel',glow,x,.96,z,.16,.32,.16);
       }
-    }else platform(base,f.w,f.d,!!f.lift);
+    }else {
+      platform(base,f.w,f.d,!!(f.lift||f.ferry));
+      if(f.ferry)base.name='obsidian-raft';
+    }
     if(f.brittle)cracks.push(fracture(base,f));
     if (!f.bridge && !f.radius) {
       for(const side of [-1,1]){
@@ -228,6 +239,8 @@ export function landscape(scene:T.Scene,g:AetherfallGame){
       heat.opacity=sky.heat()*(.58+.18*Math.sin(4*t));
       heat.visible=heat.opacity>.01;
       background(t);
+      turn(t);
+      animateMechanisms(camera);
       door.material.uniforms.time.value=bridge.uniforms.time.value=t;
       gate.rotation.z=t*.32;
       gate.visible=door.visible=g.ready;
@@ -235,7 +248,8 @@ export function landscape(scene:T.Scene,g:AetherfallGame){
       tiles.forEach((o,i)=>{
         const f=g.world.floors[i];
         place(o,f);
-        o.visible=f.active;
+        o.visible=f.active || !!f.descent;
+        if(f.descent) o.position.y+=7*(1-f.descent)**2;
       });
       cracks.forEach(update=>update(t));
       nodes.forEach(update=>update());

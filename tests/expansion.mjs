@@ -62,6 +62,7 @@ export async function expansion(open,url,output) {
   await p.waitForFunction(()=>document.querySelector('#boss-name').textContent.includes('精英重卫'));
   await wait('#compass-detail.healing');
   assert.match(await p.textContent('#boss-name'),/Ⅱ/);
+  assert.match(await p.textContent('#objective-hint'),/光桥/);
   await p.keyboard.press('1');
   await p.keyboard.press('2');
   await p.waitForFunction(()=>document.querySelector('#supply-belt').hidden);

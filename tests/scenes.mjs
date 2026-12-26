@@ -1,9 +1,11 @@
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { createServer } from 'vite';
 import assert from 'node:assert/strict';
 
 // Drive the source modules in a separate page for deterministic snapshots of
 // short-lived states. This server is never used by the production menu tests.
-export async function scenes(open) {
+export async function scenes(open,output) {
   const server=await createServer({server:{host:'127.0.0.1',port:0,open:false,hmr:false}});
   await server.listen();
   const p=await open({viewport:{width:900,height:600}});
@@ -54,12 +56,92 @@ export async function scenes(open) {
       draw(g);
       out.cleared=!find(o=>o.name==='gate-guide').visible&&!find(o=>o.name==='loot-0').visible&&
         !document.querySelector('.threat-arc:not([hidden])');
+      const named=name=>view.scene.getObjectByName(name);
+      const tick=(game,n)=>{for(let j=0;j<n;j++)game.advance(STEP)};
+      const tap=(game,key)=>{game.press(key);game.release(key)};
+      const pose=(game,point)=>{
+        Object.assign(game.player,{x:point.x,y:point.y,z:point.z});
+        game.ground=game.world.floors.find(f=>f.y===point.y && f.active &&
+          Math.abs(f.x-point.x)<=f.w/2 && Math.abs(f.z-point.z)<=f.d/2);
+        view.effect({effect:'return',at:point});
+      };
+      const frames={};
+      const capture=name=>{frames[name]=c.toDataURL('image/jpeg',.91).split(',')[1]};
+      const wheel=named('windmill-gear');
+      const angle=wheel.rotation.z;
+      g.elapsed=1;
+      pose(g,g.world.floors.find(f=>f.camp).camp);
+      draw(g);
+      capture('sky-columns');
+      out.rotor=wheel.rotation.z!==angle && !!named('wind-altar');
+      out.beaconAligned=named('gate-beacon').position.z<g.world.portal.z;
+      const secret=g.world.secrets[0];
+      pose(g,secret.chest);
+      tap(g,'KeyE');
+      pose(g,secret.tablet);
+      tap(g,'KeyE');
+      draw(g);
+      out.secret=!!named('launch-cluster') && !!named('stardust-chest') && !!named('inscribed-tablet') &&
+        secret.opened && document.querySelector('#inscription').textContent===secret.inscription;
+      pose(g,g.world.portal);
+      draw(g);
+      // The final canvas transform maps the player's local origin to its
+      // minimap cursor. The far gate must fit the circular mask.
+      const {e,f}=map.getTransform();
+      out.mapGate=Math.hypot(e-map.canvas.width/2,f-map.canvas.height/2)<map.canvas.width/2-7 && f<80;
+
+      const cave=new AetherfallGame(save,1);
+      cave.enemies.forEach(e=>e.dead=true);
+      view.load(cave);
+      pose(cave,{x:0,y:2,z:-14});
+      draw(cave);
+      capture('crystal-abyss');
+      out.indoor=['cavern-vault','stalactites','crystal-columns','glow-spores','cave-light-shaft']
+        .every(name=>named(name)?.visible) && !find(o=>o.isDirectionalLight || o.material?.uniforms?.weather);
+      const prism=named('resonance-crystal'),deck=named('light-bridge');
+      out.suspended=prism.visible&&!deck.visible&&document.querySelector('#interact').dataset.input==='KeyR';
+      tap(cave,'KeyR');
+      tick(cave,45);
+      draw(cave);
+      const height=deck.position.y;
+      out.lowering=!prism.visible && deck.visible && !cave.world.floors.find(f=>f.bridge).active;
+      tick(cave,50);
+      draw(cave);
+      capture('crystal-bridge');
+      out.lowered=deck.visible && height>deck.position.y && cave.world.floors.find(f=>f.bridge).active;
       const boss=new AetherfallGame(save,2);
       view.load(boss);
+      const fissure=named('fissure');
+      const warning=fissure.getObjectByName('fissure-warning');
+      const eruption=fissure.getObjectByName('fissure-eruption');
+      pose(boss,{x:0,y:0,z:5});
+      const vent=boss.world.vents[0];
+      boss.elapsed=vent.period-vent.offset+.9;
+      tick(boss,1);
+      draw(boss);
+      const ferry=named('obsidian-raft'),south=ferry.position.z;
+      out.warning=warning.visible && !eruption.visible;
+      tick(boss,55);
+      draw(boss);
+      capture('ember-geyser');
+      out.erupting=!warning.visible && eruption.visible && ferry.position.z!==south;
+      tick(boss,60);
+      draw(boss);
+      out.cool=!warning.visible && !eruption.visible;
+      pose(boss,boss.world.arena.camp);
+      draw(boss);
+      capture('ember-ring');
+      out.arena=!!named('core-arena') && named('cover-shaft').visible && !named('cover-rubble').visible;
+      const pillar=boss.world.pillars[0];
+      Object.assign(boss.boss,{x:pillar.x,z:pillar.z-3});
+      boss.boss.action={kind:'slam',at:{...boss.boss.home,x:pillar.x,z:pillar.z-3},time:STEP,duration:.88,radius:4.7};
+      tick(boss,1);
+      draw(boss);
+      out.demolished=!named('cover-shaft').visible && named('cover-rubble').visible;
       out.stages=[];
       for(let phase=1;phase<=3;phase++){
         boss.boss.phase=phase;
-        boss.elapsed=phase*2;
+        boss.elapsed+=2;
         draw(boss);
         out.stages.push({
           density:view.scene.fog.density,
@@ -114,8 +196,15 @@ export async function scenes(open) {
       out.archive=['晶窟领航员幻影','苍穹巨像','试炼祝福图鉴','已获取','已遇见'].every(t=>archive.includes(t));
       out.gl=c.getContext('webgl2').getError();
       view.clear();
-      return out;
+      return {...out,frames};
     });
+    for(const [name,frame] of Object.entries(result.frames)) {
+      assert.ok(frame.length>10000,name+' scene was empty');
+      await writeFile(join(output,name+'.jpg'),Buffer.from(frame,'base64'));
+    }
+    for(const flag of ['rotor','beaconAligned','mapGate','secret','indoor','suspended','lowering','lowered',
+      'warning','erupting','cool','arena','demolished']) assert.ok(result[flag],flag);
+    console.log('Campaign scenes verified: windmills, minimap, secrets, cave, resonance, bridge, vents, raft and cover');
     assert.deepEqual(result.heights,['▲','▼']);
     assert.match(result.status,/晕.*破/);
     for(const flag of ['phantom','giant','band','heal','rest','archive','arc','guide','loot','wind','debris','flock','beacon','cleared','extracted'])assert.ok(result[flag],flag);

@@ -27,6 +27,10 @@ export interface Checkpoint {
   hits?: number;
   dodges?: number;
   guards?: boolean;
+  camp?: number;
+  switches?: number[];
+  opened?: number[];
+  broken?: number[];
 }
 export interface SaveData {
   version: 1;

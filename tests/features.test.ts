@@ -54,7 +54,8 @@ describe('dynamic surroundings',()=>{
     const g=make();
     g.enemies.forEach(e=>e.dead=true);
     g.world.nodes.forEach(n=>n.hp=0);
-    Object.assign(g.player,point(0,.7,-10));g.ground=g.world.floors[1];
+    g.ground=g.world.floors.find(f=>f.camp && f.z<g.world.portal.z+5)!;
+    Object.assign(g.player,g.ground.camp);
     g.stick.z=1;tick(g,240);
     expect(g.interactionKey).toBe('KeyE');expect(g.falls).toBe(0);
     g.stick.z=0;g.stick.x=1;tick(g,20);
@@ -166,11 +167,13 @@ describe('enemy variants and challenge rules',()=>{
     for(const i of [0,1]){
       const g=make(i);
       g.world.nodes.forEach((n,k)=>{if(n.kind!=='ore'){n.hp=0;g.activated.push(k)}});
+      for (const crystal of g.world.switches) crystal.hitAt=-1;
       expect(g.squad).toHaveLength(3);expect(g.ready).toBe(false);
       g.guardian!.hp=75;g.checkpoint();
       const h=new AetherfallGame(g.save,i,'story',date,true);
       expect(h.guardian?.phase).toBe(2);expect(h.ready).toBe(false);
       delete g.save.checkpoint!.guards;
+      delete g.save.checkpoint!.switches;
       expect(new AetherfallGame(g.save,i,'story',date,true).ready).toBe(true);
     }
   });

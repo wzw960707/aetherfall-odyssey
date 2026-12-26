@@ -111,7 +111,7 @@ describe('movement and timing', () => {
   });
   it('blocks exits until the ordered puzzle is solved and ignores actions during pause', () => {
     const g = run();
-    Object.assign(g.player, point(0, 0.7, -17));
+    Object.assign(g.player, g.world.portal);
     tap(g, 'KeyE');
     expect(g.finished).toBe(false);
     Object.assign(g.player, point(6, 0, 3));

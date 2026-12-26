@@ -204,8 +204,11 @@ try {
   await click('#start-btn');
   await p.waitForFunction(() => document.querySelector('#objective-title').textContent === '穿过星门');
   assert.match(await text('#health-text'), /89 \/ 100/);
+  assert.match(await text('#objective-hint'), /光桥/);
   await p.keyboard.down('w');
-  await p.waitForFunction(() => !document.querySelector('#interact').hidden);
+  await visible('#interact[data-input="KeyE"]');
+  assert.match(await text('#interact'),/穿过星门/);
+  assert.equal((await saved()).checkpoint.falls,0);
   await p.keyboard.up('w');
   await press('e');
   await visible('#result-screen');
@@ -248,6 +251,7 @@ try {
   await click('.choice[data-index="2"]');
   await visible('#boss-hud');
   await p.waitForFunction(() => document.querySelector('#boss-name').textContent.includes('420/420'));
+  assert.match(await text('#objective-title'),/黑曜石长廊/);
   await capture('ember');
   await press('Escape');
   await click('#pause-settings');
@@ -273,7 +277,7 @@ try {
   await p.close();
   await mobile(open, url, output);
   await expansion(open,url,output);
-  await scenes(open);
+  await scenes(open,output);
   const fallback = await open({ viewport: { width: 960, height: 640 } });
   await fallback.addInitScript(() => {
     Object.defineProperty(window, 'localStorage', {

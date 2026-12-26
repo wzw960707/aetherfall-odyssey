@@ -1,3 +1,7 @@
+import {scenes} from './scenes.mjs';
+import {expansion} from './expansion.mjs';
+import { mobile } from './mobile.mjs';
+import { observeRendering, verifyRendering } from './rendering.mjs';
 import { chromium } from 'playwright';
 import { preview } from 'vite';
 import assert from 'node:assert/strict';
@@ -22,7 +26,7 @@ try {
   });
   const open = async (options = {}) => {
     const page = await browser.newPage({ viewport: { width: 1100, height: 700 }, ...options });
-    page.setDefaultTimeout(20000);
+    page.setDefaultTimeout(30000);
     page.on('pageerror', (e) => errors.push(e.stack));
     page.on('console', (m) => {
       if (m.type() === 'error') errors.push(m.text());
@@ -33,6 +37,7 @@ try {
     return page;
   };
   const p = await open();
+  await p.addInitScript(observeRendering);
   const press = (key) => p.keyboard.press(key);
   const click = (selector) => p.locator(selector).click();
   const visible = (selector) => p.locator(selector).waitFor({ state: 'visible' });
@@ -124,6 +129,7 @@ try {
   await visible('#hud');
   await p.waitForFunction(() => document.querySelector('#zone-name').textContent === '浮空遗迹');
   await capture('sky');
+  await verifyRendering(p, 'balanced');
   assert.equal(await p.locator('#game-canvas').evaluate((c) => !!c.getContext('webgl2')), true);
   const before = await text('#compass-detail');
   await p.mouse.move(520, 420);
@@ -149,11 +155,14 @@ try {
   assert(cp && cp.index === 0 && cp.elapsed > 0);
   await click('#pause-settings');
   await p.selectOption('#quality-select', 'low');
+  await p.evaluate(() => window.drawn.clear());
   await press('Escape');
   await visible('#pause-screen');
   await click('#pause-resume');
   await visible('#hud:not([inert])');
   await p.waitForFunction(() => document.querySelector('#game-canvas').width < innerWidth);
+  await p.waitForFunction(() => window.drawn.has('pbr'));
+  await verifyRendering(p, 'low');
   await p.mouse.click(550, 350);
   await p.waitForFunction(() => document.pointerLockElement?.id === 'game-canvas');
   await p.mouse.move(640, 360);
@@ -201,6 +210,9 @@ try {
   await press('e');
   await visible('#result-screen');
   await capture('result');
+  for (const metric of ['评级','用时','受击次数','完美闪避','最高连击'])
+    assert.ok((await text('#result-screen')).includes(metric));
+  assert.match(await text('#result-screen .stats > div:first-child strong'),/^[SABC]$/);
   const complete = await saved();
   assert.equal(complete.level, 1);
   assert.equal(complete.checkpoint, undefined);
@@ -254,10 +266,14 @@ try {
   await click('#start-btn');
   await p.waitForFunction(() => document.querySelector('#zone-name').textContent === '浮空遗迹');
   await capture('sky-high');
+  await verifyRendering(p, 'high');
   await p.waitForFunction(() => document.querySelector('#game-canvas').width >= innerWidth);
   await press('p');
   await click('#pause-title');
   await p.close();
+  await mobile(open, url, output);
+  await expansion(open,url,output);
+  await scenes(open);
   const fallback = await open({ viewport: { width: 960, height: 640 } });
   await fallback.addInitScript(() => {
     Object.defineProperty(window, 'localStorage', {

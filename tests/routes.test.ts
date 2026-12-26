@@ -28,6 +28,12 @@ function walk(g: AetherfallGame, x: number, z: number, jump = false) {
   ).toBeLessThan(1);
 }
 function exit(g: AetherfallGame) {
+  if(g.squadActive && g.squad.length) {
+    expect(g.ready).toBe(false);
+    duel(g,undefined,true);
+    expect(g.squad).toHaveLength(0);
+    expect(g.save.achievements).toContain('guardian');
+  }
   const gate = g.world.portal;
   expect(g.ready).toBe(true);
   walk(g, gate.x, gate.z);
@@ -72,11 +78,19 @@ function crystal(s: SaveData) {
   exit(g);
   expect(g.falls).toBe(0);
 }
-function duel(g: AetherfallGame, date?: Date) {
+function duel(g: AetherfallGame, date?: Date, guards=false) {
   const phases = new Set<number>();
   for (let i = 0; i < 60 * 135 && !g.finished && g.aliveEnemies + Number(g.mode === 'daily') > 0; i++) {
-    const target = g.enemies
-      .filter((e) => !e.dead)
+    if(guards && !g.squad.length)break;
+    if(g.extraction){
+      g.release('KeyW');
+      walk(g,0,-16);
+      tap(g,'KeyE');
+      expect(g.decision).toBe('extract');
+      g.choose('exit',date);
+      break;
+    }
+    const target = g.livingTargets
       .sort((a, b) => dist(a, g.player) - dist(b, g.player))[0];
     if (g.boss) phases.add(g.boss.phase);
     if (target) {
@@ -109,6 +123,11 @@ it('leads a player following the gold marker across the light bridge without a f
   const g = new AetherfallGame(loadSave(), 0);
   g.press('KeyW');
   for (let frame = 0; frame < 600 && !g.finished && !g.falls; frame++) {
+    if(g.squadActive && g.squad.length) {
+      g.release('KeyW');
+      duel(g,undefined,true);
+      g.press('KeyW');
+    }
     const goal = g.objective.pos;
     g.yaw = Math.atan2(goal.x - g.player.x, g.player.z - goal.z);
     if (g.ready && g.prompt) tap(g, 'KeyE');
@@ -117,7 +136,7 @@ it('leads a player following the gold marker across the light bridge without a f
   expect(g.falls).toBe(0);
   expect(g.finished).toBe(true);
 });
-it('finishes all twelve seeded enemies, pays the daily bonus once, and handles UTC rollover', () => {
+it('extracts after twelve seeded enemies, pays the daily bonus once, and handles UTC rollover', () => {
   const s = loadSave();
   const date = new Date('2026-12-25T23:58:00Z');
   const first = new AetherfallGame(s, 1, 'daily', date);
@@ -166,4 +185,69 @@ it('can reach every secret island by controlled double jump without altering coo
   walk(c, 14, 11, true);
   expect(s.discovered).toEqual(['sky', 'crystal', 'ember']);
   expect(s.achievements).toContain('explorer');
+});
+
+it('clears the three-boss sprint by combat, ranks its time and preserves the campaign',()=>{
+  const s=loadSave();
+  new AetherfallGame(s,0).checkpoint();
+  const before=structuredClone(s.checkpoint);
+  const rush=new AetherfallGame(s,2,'rush');
+  const seen=new Set();
+  for(let i=0;i<60*160 && !rush.finished;i++){
+    const foe=rush.boss;
+    if(foe){
+      seen.add(foe.bossType);
+      rush.yaw=Math.atan2(foe.x-rush.player.x,rush.player.z-foe.z);
+      if(dist(foe,rush.player)>2)rush.press('KeyW');
+      else rush.release('KeyW');
+      if(!rush.attackCooldown){
+        if(dist(foe,rush.player)<3)tap(rush,rush.heavyCooldown?'KeyQ':'KeyF');
+        else if(!rush.projectileCooldown)tap(rush,'KeyR');
+      }
+      if(foe.action?.kind==='prism' && foe.action.time<.14)rush.press('KeyD');
+      else if(!rush.bolts.length)rush.release('KeyD');
+      if(rush.hazards.some(h=>h.shockwave&&dist(h,rush.player)-h.radius*(1-h.remaining/h.duration)<2.2)&&rush.ground)
+        tap(rush,'Space');
+    }else rush.releaseInputs();
+    tick(rush);
+  }
+  expect([...seen]).toEqual(['phantom','colossus','ash']);
+  expect(rush.finished).toBe(true);
+  expect(rush.failed).toBe(false);
+  expect(s.records.rush).toEqual([rush.elapsed]);
+  expect(s.checkpoint).toEqual(before);
+});
+
+it('plays a full tower cycle by walking, trading, fighting and extracting through each gate',()=>{
+  const s=loadSave();
+  new AetherfallGame(s,0).checkpoint();
+  const before=structuredClone(s.checkpoint);
+  const g=new AetherfallGame(s,0,'tower',new Date(),false,146);
+  for(let depth=1;depth<=4;depth++){
+    expect(g.decision).toBe('blessing');
+    expect(g.choose(g.offers.find(k=>k==='life'||k==='blade')??g.offers[0])).toBe(true);
+    const middle=g.world.floors[1];
+    walk(g,middle.x,4,true);
+    walk(g,0,-5,true);
+    if(g.station){
+      walk(g,0,-9);
+      tap(g,'KeyE');
+      expect(g.decision).toBe(g.room);
+      if(g.room==='shop'){
+        const old=s.shards;
+        expect(g.choose('heal')).toBe(true);
+        expect(s.shards).toBe(old-21);
+        expect(g.choose('leave')).toBe(true);
+      }else expect(g.choose('rest')).toBe(true);
+    }else duel(g);
+    expect(g.ready).toBe(true);
+    walk(g,0,-16);
+    tap(g,'KeyE');
+    expect(g.decision).toBe('ascend');
+    expect(g.choose(depth===4?'exit':'next')).toBe(true);
+  }
+  expect(g.finished).toBe(true);
+  expect(s.records.floor).toBe(4);
+  expect(s.achievements).toContain('tower');
+  expect(s.checkpoint).toEqual(before);
 });

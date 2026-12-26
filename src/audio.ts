@@ -2,6 +2,9 @@ import type { Effect } from './game';
 import type { SaveData } from './types';
 
 const sounds: Record<Effect | 'menu', [number, number, OscillatorType, number]> = {
+  pulse: [155,0.34,'triangle',0.24],
+  fire: [90,0.43,'sawtooth',0.13],
+  warning: [890,0.24,'triangle',0.22],
   menu: [720, 0.085, 'sine', 0.12],
   jump: [330, 0.13, 'sine', 0.12],
   land: [95, 0.11, 'triangle', 0.14],
@@ -77,6 +80,7 @@ export class AudioDirector {
   play(effect: Effect) {
     this.sound(effect);
     if (effect === 'pickup' || effect === 'finish' || effect === 'perfect') this.sound(effect, 1.5, 0.08);
+    if (effect === 'warning') this.sound(effect, 0.83, 0.24);
     if (effect === 'hit' || effect === 'smash') this.sound('land', 0.75, 0.02);
   }
   sound(effect: Effect | 'menu', ratio = 1, delay = 0) {

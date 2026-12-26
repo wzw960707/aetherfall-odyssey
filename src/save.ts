@@ -14,6 +14,10 @@ const defaults: SaveData = {
   bestCombo: 0,
   upgrades: {},
   discovered: [],
+  equipped: [],
+  supplies: { heal: 0, shock: 0 },
+  badges: [],
+  records: { wave: 0, score: 0, floor: 0, rush: [] },
   cleared: [],
   bestTimes: {},
   veteran: [],
@@ -28,7 +32,7 @@ const defaults: SaveData = {
     muted: false,
     invertY: false,
   },
-  daily: { stamp: '', score: 0, completed: false },
+  daily: { stamp: '', score: 0, completed: false, wave: 0 },
   dailyWins: 0,
 };
 
@@ -68,15 +72,18 @@ function parseCheckpoint(
     deaths: count(input.deaths),
     falls: count(input.falls),
     peak: count(input.peak, 99),
+    hits: count(input.hits),
+    dodges: count(input.dodges),
+    guards: input.guards === true,
   };
 }
 
 // Keep the v1 key so existing profiles retain purchased regions and relics.
-export function loadSave(): SaveData {
+export function loadSave(backup?: string): SaveData {
   const save = structuredClone(defaults);
   try {
-    const raw = localStorage.getItem(KEY);
-    snapshots.set(save, raw);
+    const raw = backup ?? localStorage.getItem(KEY);
+    if (backup === undefined) snapshots.set(save, raw);
     if (!raw) return save;
     const data = JSON.parse(raw) as Partial<SaveData>;
     if (!data || typeof data !== 'object') return save;
@@ -90,6 +97,14 @@ export function loadSave(): SaveData {
       if (rank) save.upgrades[key] = rank;
     }
     save.discovered = choices(data.discovered, ids);
+    save.equipped = choices(data.equipped, save.discovered).slice(0,2);
+    save.supplies.heal = count(data.supplies?.heal, 99);
+    save.supplies.shock = count(data.supplies?.shock, 99);
+    const records = data.records;
+    save.records = {
+      wave: count(records?.wave), floor: count(records?.floor), score: count(records?.score),
+      rush: Array.isArray(records?.rush) ? records.rush.map(t => bounded(t,1e8)).filter(t=>t>0).sort((a,b)=>a-b).slice(0,10) : [],
+    };
     save.cleared = choices(data.cleared, ids);
     save.veteran = choices(data.veteran, ids);
     save.archives = choices(data.archives, kinds);
@@ -98,6 +113,7 @@ export function loadSave(): SaveData {
         ...new Set(data.achievements.filter((a) => typeof a === 'string' && /^[a-z]{1,24}$/.test(a))),
       ].slice(0, 64);
     }
+    save.badges = choices(data.badges, save.achievements).slice(0,3);
     for (const id of ids) {
       const time = bounded(data.bestTimes?.[id], 1e8);
       if (time) save.bestTimes[id] = time;
@@ -114,7 +130,9 @@ export function loadSave(): SaveData {
     }
     const d = data.daily;
     if (typeof d?.stamp === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.stamp)) {
-      save.daily = { stamp: d.stamp, completed: d.completed === true, score: count(d.score) };
+      save.daily = { stamp: d.stamp, completed: d.completed === true, score: count(d.score), wave: count(d.wave) };
+      save.records.score = Math.max(save.records.score, save.daily.score);
+      save.records.wave = Math.max(save.records.wave, save.daily.wave);
     }
   } catch {
     /* In-memory play is available even when storage is blocked. */
@@ -163,6 +181,33 @@ export function dailySeed(date = new Date()): number {
 }
 export function ensureDaily(save: SaveData, date = new Date()): SaveData {
   const stamp = todayStamp(date);
-  if (save.daily.stamp !== stamp) save.daily = { stamp, score: 0, completed: false };
+  if (save.daily.stamp !== stamp) save.daily = { stamp, score: 0, completed: false, wave: 0 };
   return save;
+}
+
+// Parse into a separate profile. Import only after confirmation and a successful
+// storage write, so a corrupt backup or a second tab cannot replace live play.
+export function readBackup(text: string) {
+  if (!text || text.length > 512_000) throw new Error('存档大小无效');
+  const data = JSON.parse(text);
+  if (data?.version !== 1 || !Number.isInteger(data.level) || !Number.isFinite(data.shards) ||
+      !Array.isArray(data.cleared) || !Array.isArray(data.discovered) || !data.settings ||
+      typeof data.settings !== 'object' || !Array.isArray(data.achievements))
+    throw new Error('不是有效的以太坠落存档');
+  return loadSave(text);
+}
+
+export function applyBackup(save: SaveData, imported: SaveData) {
+  if (saveChangedElsewhere(save)) return false;
+  try {
+    const raw = JSON.stringify(imported);
+    localStorage.setItem(KEY,raw);
+    const settings = Object.assign(save.settings, imported.settings);
+    delete save.checkpoint;
+    Object.assign(save, imported, {settings});
+    snapshots.set(save,raw);
+    return true;
+  } catch {
+    return false;
+  }
 }

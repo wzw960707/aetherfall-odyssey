@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { combatEffects } from './environment';
 import { Bloom } from './lighting';
 import { construct, warden } from './models';
 import { bright, disposeScene, flat, group, part, place } from './geometry';
@@ -40,7 +41,8 @@ export class View {
   private readonly projected = new T.Vector3();
   private scenery?: ReturnType<typeof landscape>;
   private hero?: ReturnType<typeof warden>;
-  private readonly foes: ReturnType<typeof construct>[] = [];
+  private readonly foes = new Map<string, ReturnType<typeof construct>>();
+  private effects?: ReturnType<typeof combatEffects>;
   private readonly bolts: ReturnType<typeof boltModel>[] = [];
   private readonly hazards: ReturnType<typeof hazardModel>[] = [];
   private readonly particles: Spark[] = [];
@@ -70,7 +72,8 @@ export class View {
     disposeScene(this.scene);
     this.renderer.renderLists.dispose();
     this.scenery = this.hero = this.sparks = this.groundShadow = this.light = undefined;
-    this.foes.length =
+    this.foes.clear();
+    this.effects=undefined;
       this.bolts.length =
       this.hazards.length =
       this.particles.length =
@@ -82,6 +85,7 @@ export class View {
   load(g: AetherfallGame) {
     this.clear();
     this.scenery = landscape(this.scene, g);
+    this.effects=combatEffects(this.scene);
     this.hero = warden(this.scene);
     this.light = new T.PointLight(g.level.accent, 0, 6);
     this.scene.add(this.light);
@@ -104,6 +108,7 @@ export class View {
     this.quality(g.save.settings.quality);
   }
   quality(mode: Quality) {
+    const changeShadows=this.renderer.shadowMap.enabled !== (mode !== 'low');
     this.mode = mode;
     if (this.scenery && this.hdr && mode !== 'low') {
       this.environment ??= this.scenery.probe(this.renderer);
@@ -121,6 +126,13 @@ export class View {
     }
     const sun = this.scenery?.sun;
     this.renderer.shadowMap.enabled = mode !== 'low';
+    // Three caches program variants even for unlit materials. Switching the
+    // shadow layout must invalidate those variants as well as the PBR ones.
+    if(changeShadows)this.scene.traverse(o=>{
+      if(o instanceof T.Mesh || o instanceof T.Points) {
+        for(const material of Array.isArray(o.material)?o.material:[o.material])material.needsUpdate=true;
+      }
+    });
     if (sun) {
       sun.castShadow = mode !== 'low';
       const size = mode === 'high' ? 2048 : 1024;
@@ -146,7 +158,8 @@ export class View {
   }
   project = (p: Point, height: number) => this.projected.set(p.x, p.y + height, p.z).project(this.camera);
   effect({ effect, at, value }: Event) {
-    if (!this.sparks) return;
+    this.effects?.event({effect,at,value});
+    if (!this.sparks || effect==='warning') return;
     if (effect === 'return') {
       this.snap = true;
       return;
@@ -155,7 +168,7 @@ export class View {
     if (effect === 'hit') this.shake = 0.083;
     const blast = effect === 'kill' || effect === 'break' || effect === 'phase';
     const color = new T.Color(
-      effect === 'hurt' || value === -1 ? 0xff512c : blast || effect === 'pickup' ? 0xffce64 : 0x7ffaff,
+      effect === 'fire'||effect === 'hurt' || value === -1 ? 0xff512c : blast || effect === 'pickup' ? 0xffce64 : 0x7ffaff,
     );
     const amount = blast ? 32 : effect === 'hit' || effect === 'smash' || effect === 'perfect' ? 15 : 6;
     for (let i = 0; i < amount; i++) {
@@ -226,13 +239,24 @@ export class View {
       if (obj.visible)
         obj.position.set(p.x - g.velocity.x * 0.022 * (i + 1), p.y, p.z - g.velocity.z * 0.022 * (i + 1));
     });
-    while (this.foes.length < g.enemies.length)
-      this.foes.push(construct(this.scene, g.enemies[this.foes.length]));
-    for (const update of this.foes) update(g, this.camera);
+    this.effects!.update(g,dt);
+    // Reuse models by role across unbounded waves, including hidden/dead slots.
+    const counts=new Map<string,number>();
+    const used=new Set<string>();
+    for(const e of g.enemies) {
+      if(e.dead||g.dormant(e))continue;
+      const role=e.guardian?'guard':e.bossType??e.kind;
+      const n=counts.get(role)??0, key=role+n;
+      counts.set(role,n+1);
+      used.add(key);
+      if(!this.foes.has(key))this.foes.set(key,construct(this.scene,e));
+      this.foes.get(key)!(g,e);
+    }
+    for(const [key,update] of this.foes)if(!used.has(key))update(g);
     while (this.bolts.length < g.bolts.length) this.bolts.push(boltModel(this.scene));
     this.bolts.forEach(({ obj, light, tail }, i) => {
       const b = g.bolts[i];
-      obj.visible = !!b;
+      obj.visible = !!b && !b.delay;
       if (!b) return;
       place(obj, b);
       light.color.setHex(b.friendly ? 0x71ffff : 0xff5438);
@@ -246,7 +270,9 @@ export class View {
       if (!h) return;
       const ratio = h.remaining / h.duration;
       place(obj, h);
-      obj.scale.set(h.radius, 1, h.radius);
+      const radius=h.shockwave?h.radius*(1-ratio):h.radius;
+      obj.scale.set(radius, 1, radius);
+      meteor.visible=telegraph.visible=!h.shockwave;
       meteor.position.y = ratio * 10;
       telegraph.scale.setScalar(1 - ratio);
     });

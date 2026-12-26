@@ -1,4 +1,4 @@
-import type { Checkpoint, Mode, Point, SaveData } from './types';
+import type { Checkpoint, Mode, Point, SaveData, Supply, Drop } from './types';
 import {
   clamp,
   contains,
@@ -8,16 +8,18 @@ import {
   LEVELS,
   point,
   spawn,
+  randomSequence,
   waveFor,
   type Foe,
   type Floor,
   type Layout,
   type Node,
 } from './levels';
-import { award, medals, stats, type Medal } from './progression';
+import { award, medals, stats, stock, type Affix, type Blessing, type Medal } from './progression';
 import { dailySeed, ensureDaily, todayStamp } from './save';
 import { advanceFoes, createEnemy, type Enemy } from './opponents';
 
+import { chooseBlessings, grade, rooms, rushLayout, rushOrder, towerLayout, towerRoom, veteranMods, type Room, type Decision } from './challenges';
 export { LEVELS };
 export type Effect =
   | 'slash'
@@ -35,15 +37,19 @@ export type Effect =
   | 'phase'
   | 'threat'
   | 'finish'
-  | 'return';
+  | 'return'
+  | 'pulse'
+  | 'fire'
+  | 'warning';
 export type Event = { effect: Effect; at: Point; value?: number };
-export type Bolt = Point & { v: Point; life: number; friendly: boolean; damage: number };
+export type Bolt = Point & { v: Point; life: number; friendly: boolean; damage: number; ignore?: Enemy; delay?: number };
 export type Hazard = Point & {
   radius: number;
   remaining: number;
   duration: number;
   damage: number;
   owner: Enemy;
+  shockwave?: boolean;
 };
 export const STEP = 1 / 60;
 const angle = (a: Point, b: Point) => Math.atan2(b.x - a.x, a.z - b.z);
@@ -55,7 +61,30 @@ function has(keys: Set<string>, a: string, b: string) {
 
 export class AetherfallGame {
   readonly level;
-  readonly world: Layout;
+  world: Layout;
+  revision = 0;
+  private readonly random: () => number;
+  private readonly towerSeed: number;
+  room: Room = 'fight';
+  decision?: Decision;
+  blessings: Partial<Record<Blessing,number>> = {};
+  offers: Blessing[] = [];
+  floorCleared = false;
+  extraction = false;
+  failed = false;
+  hits = 0;
+  dodges = 0;
+  private clearedKills = 0;
+  readonly drops: Array<Point & {kind:Drop; life:number}> = [];
+  overload = 0;
+  haste = 0;
+  shield = false;
+  updraft = false;
+  glideWarning = false;
+  guide = 0;
+  airborneHold = 0;
+  private gateOpen = false;
+  private readonly lessons = new Set<string>();
   readonly keys = new Set<string>();
   readonly stick = { x: 0, z: 0 };
   readonly player = { ...spawn };
@@ -118,15 +147,23 @@ export class AetherfallGame {
     readonly mode: Mode = 'story',
     date = new Date(),
     resume = false,
+    runSeed = Math.floor(Math.random() * 0x100000000),
   ) {
     this.stamp = todayStamp(date);
     this.seed = dailySeed(date);
+    this.towerSeed = runSeed;
+    this.random = randomSequence(mode === 'daily' ? this.seed : runSeed);
     this.level = LEVELS[index];
     this.attributes = stats(save);
     this.health = this.maxHealth;
-    this.world = layout(index, mode === 'daily');
+    this.world = mode === 'tower' ? towerLayout(runSeed,1,this.room) :
+      mode === 'rush' ? rushLayout() : layout(index, mode === 'daily');
     this.ground = this.world.floors[0];
-    if (mode === 'daily') {
+    if(mode==='tower') {
+      this.loadTower();
+    } else if(mode==='rush') {
+      this.spawnRush();
+    } else if (mode === 'daily') {
       ensureDaily(save, date);
       this.addWave();
     } else {
@@ -141,6 +178,52 @@ export class AetherfallGame {
   get boss() {
     return this.enemies.find((e) => e.kind === 'boss' && !e.dead);
   }
+  get guardian() {
+    return this.enemies.find(e=>e.guardian && !e.dead);
+  }
+  get squad() {
+    return this.enemies.filter(e=>(e.guardian || e.escort) && !e.dead);
+  }
+  get affixes(): Affix[] {
+    return this.mode==='veteran' ? veteranMods[this.index] : [];
+  }
+  get multiplier() {
+    return this.mode==='daily' ? 1 + 0.25 * Math.floor((this.wave-1)/3) : 1;
+  }
+  get rating() {
+    return this.failed ? 'C' : grade(this.hits,this.dodges,this.falls,this.deaths,this.peak,this.elapsed,
+      this.mode==='daily'?Math.ceil(this.wave/3):this.mode==='tower'||this.mode==='rush'?this.wave:1);
+  }
+  get healing() {
+    return this.health < this.maxHealth*0.3 ? this.nearest(this.world.items.filter(i=>i.kind==='health'&&!i.taken)) : undefined;
+  }
+  get hasteFactor() {
+    return (this.haste>0?1.3:1) * Math.min(3,1+0.15*(this.blessings.speed??0));
+  }
+  get glideCost() {
+    return this.save.equipped.includes('sky') ? 7.2 : 12;
+  }
+  get station() {
+    return this.mode==='tower' && (this.room==='shop'||this.room==='event') ? point(0,0,-9) : undefined;
+  }
+  get squadActive() {
+    return (this.mode==='story'||this.mode==='veteran') && this.index<2 && this.current===this.required;
+  }
+  get livingTargets() {
+    return this.enemies.filter(e=>!e.dead && !this.dormant(e));
+  }
+  dormant(e:Enemy) {
+    return !!(e.guardian||e.escort) && !this.squadActive;
+  }
+  protectedByOre(e:Enemy) {
+    return !e.broken && this.affixes.includes('shell') &&
+      this.world.nodes.some(n=>n.kind!=='plate' && n.hp && dist(n,e)<=7);
+  }
+  teach(id:string, text:string) {
+    if (this.lessons.has(id)) return;
+    this.lessons.add(id);
+    this.notice(text);
+  }
   get aliveEnemies() {
     return this.enemies.filter((e) => !e.dead).length;
   }
@@ -148,24 +231,35 @@ export class AetherfallGame {
     return this.index === 0 ? 3 : this.index === 1 ? 5 : 1;
   }
   get current() {
-    if (this.mode === 'daily') return this.enemies.filter((e) => e.dead).length;
+    if (this.mode === 'daily') return this.clearedKills + this.enemies.filter((e) => e.dead).length;
     if (this.index === 2) return this.boss ? 0 : 1;
     return this.world.nodes.filter((n) => n.kind !== 'ore' && !n.hp).length;
   }
   get ready() {
-    return this.mode !== 'daily' && this.current === this.required;
+    if (this.mode==='daily') return this.extraction;
+    if (this.mode==='tower') return this.floorCleared;
+    if (this.mode==='rush') return false;
+    return this.current === this.required && !this.squad.length;
   }
   get objective(): { label: string; hint: string; pos: Point; count: string } {
     const pos = this.player;
     if (this.mode === 'daily') {
-      const next = this.nearest(this.enemies.filter((e) => !e.dead));
       return {
-        label: '每日猎场 · 第 ' + this.wave + ' / 3 波',
-        hint: this.intermission ? '准备下一波' : '清除所有敌人',
-        pos: next ?? pos,
-        count: this.current + ' / 12',
+        label: '每日猎场 · 第 ' + this.wave + ' 波',
+        hint: this.extraction?'星门已开启 · 撤离或继续':this.intermission ? '准备下一波' : '清除所有敌人',
+        pos: this.extraction ? this.world.portal : this.nearest(this.livingTargets) ?? pos,
+        count: '星屑 ×' + this.multiplier,
       };
     }
+    if(this.mode==='rush') return {label:'执政官连战',hint:this.intermission?'准备迎战下一位首领':'连续击败三名首领',
+      pos:this.boss??pos,count:this.wave+' / 3'};
+    if(this.mode==='tower') return {label:'星环试炼 · '+rooms[this.room],
+      hint:this.ready?'前往星门 · 登层或撤离':this.station?'靠近祭坛或商人互动':'消灭守层敌人',
+      pos:this.ready?this.world.portal:this.station??this.nearest(this.livingTargets)??pos,count:'第 '+this.wave+' 层'};
+    if (this.squadActive && this.squad.length) return {
+      label:'清除星门守卫',hint:'重击破甲，优先击落巡弋者',
+      pos:this.nearest(this.squad)!,count:'剩余 '+this.squad.length,
+    };
     // From the second plate a straight line to the north bank misses the bridge.
     const bridge = this.world.floors.find((f) => f.bridge && f.active);
     if (
@@ -201,13 +295,14 @@ export class AetherfallGame {
     };
   }
   get interactionKey() {
-    if (this.mode === 'daily') return;
+    if (this.station && !this.ready && this.closeTo(this.station,2.8)) return 'KeyE';
     if (this.closeTo(this.world.portal)) return this.ready ? 'KeyE' : undefined;
     if (this.resonantPlate) return 'KeyE';
     if (this.world.nodes.some(n => n.kind !== 'plate' && n.hp && this.closeTo(n, 2.5))) return 'KeyF';
   }
   get prompt() {
-    if (this.mode === 'daily') return '';
+    if(this.station && !this.ready && this.closeTo(this.station,2.8)) return 'E　'+rooms[this.room];
+    if(this.mode==='rush'||(this.mode==='daily'&&!this.ready)) return '';
     if (this.closeTo(this.world.portal)) return this.ready ? 'E　穿过星门' : '星门封印中 · 请先完成主线';
     const near = this.world.nodes.find((n) => n.hp && this.closeTo(n, 2.5));
     if (!near) return '';
@@ -232,19 +327,106 @@ export class AetherfallGame {
     );
   }
   private spawnEnemy(f: Foe) {
-    this.enemies.push(createEnemy(f, this.enemies.length, this.mode === 'veteran' ? 1.45 : 1));
+    const scale = this.mode==='veteran'?1.45:this.mode==='tower'?1+(this.wave-1)*0.12:
+      this.mode==='daily'?(1+0.085*(this.wave-1))*(f.kind==='boss'?1.35:1):1;
+    this.enemies.push(createEnemy(f, this.enemies.length, scale));
+  }
+  private resetRoster() {
+    this.enemies.length = this.bolts.length = this.hazards.length = 0;
+    this.target = null;
+    this.guide = 0;
+    this.gateOpen = false;
+  }
+  private spawnRush() {
+    this.resetRoster();
+    this.spawnEnemy({kind:'boss',bossType:rushOrder[this.wave-1],...point(0,0,-8)});
+    this.boss!.alert = true;
+  }
+  private loadTower() {
+    this.resetRoster();
+    this.floorCleared = false;
+    this.room = towerRoom(this.towerSeed,this.wave);
+    this.world = towerLayout(this.towerSeed,this.wave,this.room);
+    this.world.foes.forEach(f=>this.spawnEnemy(f));
+    this.drops.length=this.activated.length=0;
+    this.offers = chooseBlessings(this.random);
+    this.decision = 'blessing';
+    this.reposition();
+    this.revision++;
+  }
+  choose(action:string,date=new Date()) {
+    if (!this.decision || this.finished) return false;
+    switch(this.decision) {
+      case 'blessing': {
+        const key = this.offers.find(k=>k===action);
+        if(!key) return false;
+        this.blessings[key]=(this.blessings[key]??0)+1;
+        this.refresh();
+        break;
+      }
+      case 'event':
+        if(action==='trade' && this.health>25) {
+          this.health-=25;
+          this.reward(80,20);
+        } else if(action==='rest') this.health=Math.min(this.maxHealth,this.health+60);
+        else return false;
+        this.clearFloor();
+        break;
+      case 'shop':
+        if(action==='heal'||action==='shock') {
+          if(!stock(this.save,action,true)) return false;
+          this.dirty=true;
+          return true;
+        }
+        if(action!=='leave') return false;
+        this.clearFloor();
+        break;
+      case 'extract':
+      case 'ascend':
+        if(action==='exit') {
+          this.decision=undefined;
+          this.finish(date);
+          return true;
+        }
+        if(action!=='next') return false;
+        this.wave++;
+        if(this.mode==='tower') {
+          this.loadTower();
+          return true;
+        }
+        this.extraction=false;
+        this.addWave();
+        break;
+    }
+    this.decision=undefined;
+    this.dirty=true;
+    return true;
+  }
+  private clearFloor() {
+    if (this.floorCleared) return;
+    this.floorCleared=true;
+    this.save.records.floor=Math.max(this.save.records.floor,this.wave);
+    if(this.wave===4)this.earn('tower');
+    this.reward(15+5*this.wave,25);
+    this.notice('试炼通过 · 星门开启');
   }
   private addWave() {
+    this.clearedKills=this.current;
+    this.resetRoster();
     waveFor(this.seed, this.wave).forEach((f) => this.spawnEnemy(f));
     this.notice('每日猎场 · 第 ' + this.wave + ' 波');
   }
   refresh() {
     const old = this.maxHealth;
     this.attributes = stats(this.save);
+    this.attributes.melee*=1+0.25*(this.blessings.blade??0);
+    this.attributes.shot*=1+0.35*(this.blessings.prism??0);
+    this.attributes.energy*=1+0.35*(this.blessings.vigor??0);
+    this.attributes.maxHealth+=25*(this.blessings.life??0);
     this.health = clamp(this.health + this.maxHealth - old, 0, this.maxHealth);
   }
-  private reward(shards: number, xp: number) {
-    this.save.shards += shards;
+  private reward(shards: number, xp: number, scale=true) {
+    this.save.shards += Math.round(shards*(scale?this.multiplier:1));
     this.save.xp += xp;
     this.refresh();
     this.dirty = true;
@@ -291,6 +473,13 @@ export class AetherfallGame {
       }
     });
     for (const i of c.collected) if (this.world.items[i]) this.world.items[i].taken = true;
+    if(!c.guards && this.squadActive) {
+      // A portal opened in a v1 save stays open after the upgrade.
+      for(const e of this.squad) { e.dead=true; e.hp=0; }
+    }
+    if(this.guardian && this.guardian.hp<=this.guardian.maxHp/2)this.guardian.phase=2;
+    this.hits=c.hits??0;
+    this.dodges=c.dodges??0;
     this.score = c.score;
     this.elapsed = c.elapsed;
     this.deaths = c.deaths;
@@ -303,6 +492,7 @@ export class AetherfallGame {
     const { elapsed, score, falls, deaths, peak } = this;
     this.save.checkpoint = {
       index: this.index,
+      hits:this.hits, dodges:this.dodges, guards:true,
       missingHealth: this.maxHealth - this.health,
       enemyHealth: this.enemies.map((e) => e.hp),
       activated: [...this.activated],
@@ -330,12 +520,19 @@ export class AetherfallGame {
       if (this.stamp === save.daily.stamp) {
         if (!save.daily.completed) {
           save.dailyWins++;
-          this.reward(120, 100);
+          this.reward(120, 100, false);
         }
         save.daily.completed = true;
         save.daily.score = Math.max(save.daily.score, this.score);
       }
+      this.save.records.score=Math.max(this.save.records.score,this.score);
       this.earn('daily');
+    } else if (this.mode==='rush') {
+      this.save.records.rush=[...this.save.records.rush,this.elapsed].sort((a,b)=>a-b).slice(0,10);
+      this.earn('rush');
+      this.reward(180,150);
+    } else if(this.mode==='tower') {
+      this.reward(20*this.wave,35);
     } else {
       if (this.mode === 'story') {
         delete save.checkpoint;
@@ -364,9 +561,13 @@ export class AetherfallGame {
     this.charge = this.jumpBuffer = this.actionBuffer = 0;
   }
   press(key: string) {
-    if (this.finished || this.paused || this.keys.has(key)) return;
+    if (this.finished || this.paused || this.decision || this.keys.has(key)) return;
     this.keys.add(key);
     switch (key) {
+      case 'Digit1':
+      case 'Digit2':
+        this.consume(key==='Digit1'?'heal':'shock');
+        break;
       case 'KeyE':
         this.interact();
         break;
@@ -378,7 +579,7 @@ export class AetherfallGame {
         this.dash();
         break;
       case 'KeyF':
-        if (!this.heavyCooldown && this.stamina >= 18) this.charge = 0.001;
+        if (!this.heavyCooldown && (this.overload || this.stamina >= 18)) this.charge = 0.001;
         break;
       case 'KeyR':
         this.queue('R');
@@ -390,7 +591,7 @@ export class AetherfallGame {
       case 'Tab':
         this.target = this.target
           ? null
-          : (this.nearest(this.enemies.filter((e) => !e.dead && dist(this.player, e) < 22)) ?? null);
+          : (this.nearest(this.livingTargets.filter((e) => dist(this.player, e) < 22)) ?? null);
         this.notice(this.target ? '锁定目标' : '自由视角');
         break;
     }
@@ -406,9 +607,15 @@ export class AetherfallGame {
     this.attackType = type;
   }
   private interact() {
-    if (this.mode === 'daily') return;
+    if(this.station && !this.ready && this.closeTo(this.station,2.8)) {
+      this.decision=this.room==='shop'?'shop':'event';
+      return;
+    }
+    if(this.mode==='rush') return;
     if (this.closeTo(this.world.portal)) {
-      if (this.ready) this.finish(new Date());
+      if(this.ready && this.mode==='tower') this.decision='ascend';
+      else if(this.ready && this.mode==='daily') this.decision='extract';
+      else if (this.ready) this.finish(new Date());
       else this.notice('星门仍受封印');
       return;
     }
@@ -418,10 +625,16 @@ export class AetherfallGame {
   private activate(n: Node) {
     n.hp = 0;
     this.activated.push(this.world.nodes.indexOf(n));
+    if(n.kind!=='plate')this.drop(n);
+    if(n.kind==='ore')this.pulse(n,6);
     if (n.kind !== 'ore') this.safe = point(n.x, n.y, n.z);
     this.emit(n.kind === 'plate' ? 'pickup' : 'break', n);
     this.reward(n.kind === 'ore' ? 18 : 12, 15);
     this.syncPlatforms();
+    if(n.kind!=='ore' && this.squadActive && this.squad.length) {
+      this.notice('星门卫队现身 · 击退精英重卫与双巡弋者');
+      return;
+    }
     this.notice(
       this.ready
         ? '封印解除 · 星门开启'
@@ -435,6 +648,67 @@ export class AetherfallGame {
     );
   }
 
+  private consume(key:Supply) {
+    if(!this.save.supplies[key]){
+      this.notice('补给已用尽 · 在角色与遗物中补充');
+      return;
+    }
+    if(key==='heal') {
+      if(this.health>=this.maxHealth) return;
+      this.health=Math.min(this.maxHealth,this.health+Math.ceil(this.maxHealth/2));
+      this.emit('pickup');
+      this.notice('应急修复 · 恢复生命');
+    } else {
+      this.pulse(this.player,9);
+      this.notice('以太震荡 · 范围破甲');
+    }
+    this.save.supplies[key]--;
+    this.dirty=true;
+  }
+  private pulse(at:Point, radius:number, flame=false) {
+    this.emit(flame?'fire':'pulse',at,radius);
+    for(const e of this.livingTargets) {
+      if(distance(e,at)>radius || e.transition) continue;
+      e.revealed=3;
+      if(flame) {
+        e.burn=3;
+        this.strike(e,22,false,'fire');
+      } else {
+        e.broken=4;
+        if (e.kind!=='boss') {
+          e.action=null;
+          e.stun=2;
+          e.cooldown=2.3;
+        }
+      }
+    }
+  }
+  private drop(at:Point) {
+    if(this.random()>=0.38)return;
+    if(this.drops.length===16)this.drops.shift();
+    const kind=(['overload','haste','shield'] as const)[Math.floor(this.random()*3)];
+    this.drops.push({...point(at.x,at.y,at.z),kind,life:20});
+  }
+  private powerups(dt:number) {
+    for(let i=this.drops.length-1;i>=0;i--) {
+      const d=this.drops[i];
+      d.life-=dt;
+      if(d.life<=0) {this.drops.splice(i,1); continue;}
+      if (distance(d,this.player)>this.attributes.reach || d.life>19.65)continue;
+      this.drops.splice(i,1);
+      if(d.kind==='overload')this.overload=8;
+      if(d.kind==='haste')this.haste=10;
+      if(d.kind==='shield')this.shield=true;
+      this.emit('pickup',d);
+      this.notice({overload:'过载核心 · 8 秒技能免耗',haste:'迅捷印记 · 10 秒攻速 +30%',shield:'星辉护盾 · 抵挡一次伤害'}[d.kind]);
+    }
+    for(const e of this.enemies){
+      if(e.dead||!e.burn)continue;
+      const before=Math.ceil(e.burn);
+      e.burn=stepDown(e.burn,dt);
+      if(Math.ceil(e.burn)<before)this.strike(e,7,false,'fire');
+    }
+  }
   private direction() {
     const x = this.stick.x + has(this.keys, 'KeyD', 'ArrowRight') - has(this.keys, 'KeyA', 'ArrowLeft');
     const z = this.stick.z + has(this.keys, 'KeyW', 'ArrowUp') - has(this.keys, 'KeyS', 'ArrowDown');
@@ -443,7 +717,7 @@ export class AetherfallGame {
     return point((f.x * z - f.z * x) / k, 0, (f.z * z + f.x * x) / k);
   }
   private dash() {
-    if (this.dashCooldown || this.stamina < 25) return;
+    if (this.dashCooldown || (!this.overload && this.stamina < 25)) return;
     let dir = this.direction();
     if (!dir.x && !dir.z) dir = forward(this.yaw);
     const speed = 17 / Math.hypot(dir.x, dir.z);
@@ -452,7 +726,7 @@ export class AetherfallGame {
     this.facing = Math.atan2(dir.x, -dir.z);
     this.dashTimer = 0.16;
     this.dashCooldown = this.attributes.dash;
-    this.stamina -= 25;
+    if(!this.overload)this.stamina -= 25;
     this.invulnerable = Math.max(this.invulnerable, 0.24);
     this.evadeTimer = 0.14;
     this.emit('dash');
@@ -464,13 +738,13 @@ export class AetherfallGame {
     if (key === 'F') this.charge = 0;
     const ranged = key === 'R',
       heavy = key === 'F';
-    if (ranged && (this.stamina < 12 || this.projectileCooldown)) return;
-    if (heavy && (this.stamina < 18 || this.heavyCooldown)) return;
+    if (ranged && ((!this.overload && this.stamina < 12) || this.projectileCooldown)) return;
+    if (heavy && ((!this.overload && this.stamina < 18) || this.heavyCooldown)) return;
     const p = this.player;
     const dir = this.direction();
     const facing = dir.x || dir.z ? Math.atan2(dir.x, -dir.z) : this.yaw;
     const range = ranged ? 24 : heavy ? 3.8 : 2.95;
-    const available = this.enemies.filter(
+    const available = this.livingTargets.filter(
       (e) =>
         !e.dead &&
         dist(p, e) < range + (e.kind === 'boss' ? 0.8 : 0) &&
@@ -484,9 +758,9 @@ export class AetherfallGame {
           ) ?? (ranged ? undefined : this.nearest(available)));
     this.facing = aim ? angle(p, aim) : facing;
     if (ranged) {
-      this.stamina -= 12;
-      this.projectileCooldown = 0.58;
-      this.attackCooldown = 0.2;
+      if(!this.overload)this.stamina -= 12;
+      this.projectileCooldown = 0.58/this.hasteFactor;
+      this.attackCooldown = 0.2/this.hasteFactor;
       const at = point(p.x, p.y + 1, p.z);
       const f = forward(this.facing);
       const goal = aim ? point(aim.x, aim.y + 1, aim.z) : point(at.x + f.x * 20, at.y, at.z + f.z * 20);
@@ -495,14 +769,15 @@ export class AetherfallGame {
       return;
     }
     if (heavy) {
-      this.stamina -= 18;
-      this.heavyCooldown = 1.05;
+      if(!this.overload)this.stamina -= 18;
+      this.heavyCooldown = 1.05/this.hasteFactor;
       this.chain = 0;
     } else {
       this.chain = this.elapsed - this.lastAttack < 0.85 ? (this.chain % 3) + 1 : 1;
       this.lastAttack = this.elapsed;
     }
-    this.attackDuration = this.attackTime = heavy ? 0.48 : this.chain === 3 ? 0.4 : 0.255;
+    this.attackDuration = this.attackTime = (heavy ? 0.48 : this.chain === 3 ? 0.4 : 0.255)/this.hasteFactor;
+    if(!heavy && !this.ground && this.save.equipped.includes('sky')) this.airborneHold=0.09;
     this.attackCooldown = this.attackTime;
     this.emit(heavy ? 'smash' : 'slash', p, this.chain);
     const damage = Math.round(
@@ -521,7 +796,7 @@ export class AetherfallGame {
       }
     }
   }
-  shoot(at: Point, goal: Point, damage: number, friendly = false, speed = 9) {
+  shoot(at: Point, goal: Point, damage: number, friendly = false, speed = 9, delay = 0, ignore?:Enemy) {
     const d = distance(goal, at) || 1;
     this.bolts.push({
       x: at.x,
@@ -529,22 +804,28 @@ export class AetherfallGame {
       z: at.z,
       v: point(((goal.x - at.x) * speed) / d, ((goal.y - at.y) * speed) / d, ((goal.z - at.z) * speed) / d),
       damage,
-      friendly,
+      friendly, delay, ignore,
       life: friendly ? 1.35 : 3.6,
     });
   }
-  private strike(e: Enemy, damage: number, heavy = false) {
+  private strike(e: Enemy, damage: number, heavy = false, source:'melee'|'shot'|'fire'='melee') {
     if (e.dead || e.transition > 0) return;
-    if (e.kind === 'warden' && !e.stun && !heavy && Math.cos(angle(e, this.player) - e.facing) > 0.1)
+    e.revealed=3;
+    if(this.protectedByOre(e))damage=Math.ceil(damage*0.6);
+    if(e.broken)damage=Math.round(damage*1.2);
+    if (e.kind === 'warden' && !e.broken && !e.stun && !heavy && source!=='fire' && Math.cos(angle(e, this.player) - e.facing) > 0.1) {
       damage = Math.ceil(damage * 0.45);
+      if(source==='melee')this.teach('armor','按住 [F] 蓄力重击破甲，或闪避至背后攻击');
+    }
     if (heavy && e.kind === 'warden') {
       e.stun = 1.15;
+      e.broken=2;
       e.action = null;
       e.cooldown = 1.3;
       this.notice('重卫破甲');
     }
     const boss = e.kind === 'boss';
-    const floor = boss ? Math.round(((3 - e.phase) * e.maxHp) / 3) : 0;
+    const floor = boss ? Math.round(((3 - e.phase) * e.maxHp) / 3) : e.guardian && e.phase===1 ? Math.floor(e.maxHp/2) : 0;
     const dealt = Math.min(e.hp - floor, damage);
     e.hp -= dealt;
     e.flash = 0.13;
@@ -567,18 +848,24 @@ export class AetherfallGame {
       this.earn('strike');
       if (this.save.archives.length === 4) this.earn('scholar');
       this.emit('kill', e);
+      this.drop(e);
+      this.health=Math.min(this.maxHealth,this.health+8*(this.blessings.drain??0));
+      if(e.guardian)this.earn('guardian');
+      if((e.guardian||e.escort)&&this.ready)this.notice('卫队已击败 · 星门开启');
       if (boss) {
-        this.notice('执政官已陨落 · 星门开启');
+        this.notice(this.mode==='story'||this.mode==='veteran'?'执政官已陨落 · 星门开启':'首领已击败');
         this.bolts.length = 0;
         this.hazards.length = 0;
       }
-    } else if (boss && e.hp === floor) {
+    } else if ((boss||e.guardian) && e.hp === floor) {
       e.phase++;
       e.sequence = 0;
       e.action = null;
       e.transition = 1.15;
       e.cooldown = 1.2;
-      this.notice(e.phase === 2 ? '第二形态 · 流焰弹幕' : '最终形态 · 熔火天降');
+      this.notice(e.guardian?'重卫狂暴 · 注意突进':
+        e.bossType==='phantom'?'幻影增多 · 避开交叉火力':e.bossType==='colossus'?'震波强化 · 起跳躲避':
+        e.phase === 2 ? '第二形态 · 流焰弹幕' : '最终形态 · 熔火天降');
       this.emit('phase', e, e.phase);
     }
   }
@@ -590,12 +877,24 @@ export class AetherfallGame {
         this.stamina = Math.min(100, this.stamina + 20);
         this.dashCooldown = 0;
         this.emit('perfect');
+        this.dodges++;
+        this.dirty=true;
+        if(this.save.equipped.includes('ember')) this.pulse(this.player,5,true);
         this.earn('dodge');
         this.notice('完美闪避 · 冲刺重置');
       }
       return;
     }
-    const hit = Math.round(damage * (this.mode === 'veteran' ? 1.4 : 1));
+    if(this.shield){
+      this.shield=false;
+      this.invulnerable=.7;
+      this.emit('pickup');
+      this.notice('星辉护盾 · 已抵挡');
+      return;
+    }
+    this.hits++;
+    const hit = Math.round(damage * (this.mode === 'veteran' ? 1.4 :
+      this.mode==='daily'||this.mode==='tower'?1+0.05*(this.wave-1):1));
     this.health = Math.max(0, this.health - hit);
     this.dirty = true;
     this.invulnerable = 0.7;
@@ -614,7 +913,8 @@ export class AetherfallGame {
     this.jumps = this.dashTimer = this.evadeTimer = this.combo = this.attackTime = this.hitStop = 0;
     this.attackCooldown = this.heavyCooldown = this.projectileCooldown = this.dashCooldown = 0;
     this.lastAttack = -5;
-    this.gliding = false;
+    this.gliding = this.glideWarning = this.updraft = false;
+    this.airborneHold=0;
     this.target = null;
     this.releaseInputs();
     this.invulnerable = 2;
@@ -623,6 +923,11 @@ export class AetherfallGame {
     if (this.finished) return;
     if (death) {
       this.deaths++;
+      if(this.mode==='tower'||this.mode==='rush'){
+        this.failed=this.finished=this.dirty=true;
+        this.releaseInputs();
+        return;
+      }
       this.health = this.maxHealth;
       this.stamina = 100;
       if (this.boss) {
@@ -654,6 +959,18 @@ export class AetherfallGame {
   }
   private syncPlatforms() {
     for (const f of this.world.floors) {
+      if(f.brittle && f.steppedAt!==undefined) {
+        const age=this.elapsed-f.steppedAt;
+        if(age>=6.5-1e-8){
+          f.steppedAt=undefined;
+          f.active=true;
+          f.y=f.base.y;
+        } else if(age>=2.5-1e-8) {
+          f.active=false;
+          f.y=f.base.y-Math.min(8, Math.pow(Math.max(0,age-2.5),2)*16);
+          if(f===this.ground)this.ground=null;
+        }
+      }
       if (f.bridge) f.active = this.current >= 2;
       if (!(f.lift || f.travel)) continue;
       const oldY = f.y,
@@ -665,6 +982,12 @@ export class AetherfallGame {
         this.player.y += f.y - oldY;
       }
     }
+  }
+  get crosswind() {
+    const f=this.ground,p=this.player;
+    if(!f || !this.affixes.includes('wind'))return 0;
+    const edge=Math.min(f.w/2-Math.abs(p.x-f.x),f.d/2-Math.abs(p.z-f.z));
+    return clamp(1-edge/1.35,0,1)*Math.sin(this.elapsed*1.7)*2.8;
   }
   private move(dt: number) {
     const d = this.direction(),
@@ -678,7 +1001,14 @@ export class AetherfallGame {
       this.yaw += (Number(this.keys.has('KeyC')) - Number(this.keys.has('KeyZ'))) * dt * 2.35;
     }
     if (!this.dashTimer) {
-      const speed = this.charge ? 3.7 : 6.8;
+      let speed = this.charge ? 3.7 : 6.8;
+      // A gate sits only a few steps from a cliff. Decelerate a direct approach
+      // inside its interaction radius while leaving strafing and dashing free.
+      if(this.ground && this.ready && this.closeTo(this.world.portal,2.5)) {
+        const gate=this.world.portal, range=dist(p,gate);
+        const toward=(gate.x-p.x)*d.x+(gate.z-p.z)*d.z;
+        if(toward>=.8*range*Math.hypot(d.x,d.z))speed=Math.min(speed,range*2.7);
+      }
       const k = 1 - Math.exp(-(this.ground ? 21 : 12) * dt);
       v.x += (d.x * speed - v.x) * k;
       v.z += (d.z * speed - v.z) * k;
@@ -690,7 +1020,11 @@ export class AetherfallGame {
     this.coyote = this.ground ? 0.11 : stepDown(this.coyote, dt);
     if (this.jumpBuffer && (this.coyote || this.jumps < 2)) {
       this.jumps = this.coyote ? 1 : 2;
-      v.y = this.jumps === 1 ? 9.4 : 8.8;
+      // Height is proportional to squared takeoff speed. Compensate for the
+      // semi-implicit gravity step before applying the height multiplier.
+      const halfStep=11*dt;
+      v.y = this.jumps === 1 ? 9.4 : this.save.equipped.includes('sky') ?
+        halfStep+(8.8-halfStep)*Math.sqrt(1.15) : 8.8;
       this.ground = null;
       this.coyote = this.jumpBuffer = 0;
       this.emit('jump', p, this.jumps);
@@ -699,11 +1033,18 @@ export class AetherfallGame {
     const oldY = p.y,
       oldX = p.x,
       oldZ = p.z;
-    const holdingGlide = !this.ground && this.keys.has('Space') && v.y < 0;
+    const holdingGlide = !this.ground && this.keys.has('Space') && (v.y < 0 || this.updraft);
     this.gliding = holdingGlide && this.stamina > 0;
-    if (this.gliding) v.y = Math.max(-1.6, v.y);
+    this.updraft = this.gliding && this.world.winds.some(w=>
+      p.y>=w.y && p.y<w.y+w.height && dist(p,w)<w.radius);
+    if(this.updraft) {
+      v.y=Math.min(5.4,Math.max(1,v.y)+dt*19);
+      this.teach('wind','上升气流 · 按住跳跃随风升高，暂不消耗动能');
+    } else if (this.gliding) v.y = Math.max(-1.6, v.y);
+    else if(this.airborneHold && v.y<=0)v.y=0;
     else v.y -= 22 * dt;
-    p.x += v.x * dt;
+    const drift=this.crosswind;
+    p.x += (v.x+drift) * dt;
     p.y += v.y * dt;
     p.z += v.z * dt;
     // Stop at the face of a raised terrace until the player jumps. Moving lifts
@@ -745,14 +1086,21 @@ export class AetherfallGame {
       this.gliding = false;
     }
     this.ground = ground;
+    if(ground?.brittle && ground.steppedAt===undefined) {
+      ground.steppedAt=this.elapsed;
+      this.notice('浮石裂解 · 2.5 秒内离开');
+    }
     if (p.y < -4) {
       this.recover();
       return;
     }
     // Holding glide at zero must not alternate recharge and lift every few frames.
-    const energyRate = holdingGlide && !ground ? -12 : this.charge || this.dashTimer ? 0 : this.attributes.energy;
+    const energyRate = holdingGlide && !ground ? this.updraft ? 0 : -this.glideCost : this.charge || this.dashTimer ? 0 : this.attributes.energy;
     this.stamina = clamp(this.stamina + energyRate * dt, 0, 100);
     if (!this.stamina) this.gliding = false;
+    const warning=this.gliding && !this.updraft && this.stamina<=this.glideCost;
+    if(warning && !this.glideWarning)this.emit('warning');
+    this.glideWarning=warning;
     const next = this.world.nodes[this.current];
     if (ground && next?.kind === 'plate' && this.closeTo(next, 1.24)) this.activate(next);
     for (const item of this.world.items) {
@@ -785,6 +1133,7 @@ export class AetherfallGame {
     for (let i = this.bolts.length - 1; i >= 0; i--) {
       const b = this.bolts[i];
       if (!b) break;
+      if(b.delay && b.delay>0){b.delay=stepDown(b.delay,dt);continue;}
       b.life -= dt;
       b.x += b.v.x * dt;
       b.y += b.v.y * dt;
@@ -792,13 +1141,18 @@ export class AetherfallGame {
       if (b.friendly) {
         const hit = this.enemies.find(
           (e) =>
-            !e.dead &&
+            !e.dead && !this.dormant(e) && b.ignore!==e &&
             dist(e, b) < (e.kind === 'boss' ? 1.45 : 0.85) &&
             b.y > e.y - 0.25 &&
             b.y < e.y + (e.kind === 'boss' ? 3.8 : 2.2),
         );
         if (hit) {
-          this.strike(hit, b.damage);
+          this.strike(hit, b.damage,false,'shot');
+          if(!b.ignore && this.save.equipped.includes('crystal')) {
+            const next=this.livingTargets.filter(e=>e!==hit && distance(hit,e)<=9)
+              .sort((a,c)=>distance(a,hit)-distance(c,hit))[0];
+            if(next)this.shoot(point(hit.x,hit.y+1,hit.z),point(next.x,next.y+1,next.z),Math.ceil(b.damage*.7),true,26,0,hit);
+          }
           b.life = 0;
         }
       } else if (dist(b, p) < 0.68 && Math.abs(b.y - p.y - 0.9) < 1) {
@@ -811,6 +1165,15 @@ export class AetherfallGame {
       const h = this.hazards[i];
       if (!h) break;
       h.remaining -= dt;
+      if(h.shockwave) {
+        if(!h.owner.dead && Math.abs(dist(p,h)-h.radius*(1-h.remaining/h.duration))<0.65 &&
+            Math.abs(p.y-h.y)<1 && h.damage>0) {
+          this.hurt(h.damage);
+          h.damage=0;
+        }
+        if(h.remaining<=0||h.owner.dead)this.hazards.splice(i,1);
+        continue;
+      }
       if (h.remaining <= 0 || h.owner.dead) {
         this.hazards.splice(i, 1);
         if (!h.owner.dead) {
@@ -822,9 +1185,9 @@ export class AetherfallGame {
   }
   // Fixed substeps keep collision, charge and dodge windows consistent across frame rates.
   advance(seconds: number, date?: Date) {
-    if (this.paused || this.finished) return;
+    if (this.paused || this.finished || this.decision) return;
     this.accumulator += Math.min(Math.max(seconds, 0), 0.25);
-    while (this.accumulator + 1e-10 >= STEP && !this.finished) {
+    while (this.accumulator + 1e-10 >= STEP && !this.finished && !this.decision) {
       this.accumulator -= STEP;
       this.step(STEP, date);
     }
@@ -835,15 +1198,17 @@ export class AetherfallGame {
       return;
     }
     this.elapsed += dt;
-    if (this.charge && this.keys.has('KeyF')) this.charge = Math.min(0.9, this.charge + dt);
+    if (this.charge && this.keys.has('KeyF')) this.charge = Math.min(0.9, this.charge + dt*this.hasteFactor);
     if (!this.actionBuffer && (this.keys.has('KeyQ') || this.keys.has('Mouse0')) && !this.charge)
       this.queue('Q');
     if (this.actionBuffer && !this.attackCooldown && !this.dashTimer) this.performAttack();
     this.syncPlatforms();
     this.move(dt);
+    this.powerups(dt);
     advanceFoes(this, dt);
     this.projectiles(dt);
     for (const timer of [
+      'airborneHold','overload','haste','guide',
       'attackTime',
       'actionBuffer',
       'attackCooldown',
@@ -860,22 +1225,42 @@ export class AetherfallGame {
     }
     if (!this.comboTimer) this.combo = 0;
     if (!this.actionBuffer && !this.keys.has('KeyF')) this.charge = 0;
-    if (this.mode === 'daily' && !this.aliveEnemies) {
-      if (this.wave === 3) {
-        this.finish(date ?? new Date());
-        return;
+    if (!this.aliveEnemies && !this.finished) {
+      if (this.mode==='tower' && !this.station) this.clearFloor();
+      if (this.mode==='rush' && this.wave===3) this.finish(date??new Date());
+      else if ((this.mode==='daily' && !this.extraction)||this.mode==='rush') {
+        if(!this.intermission) {
+          this.bolts.length=this.hazards.length=0;
+          this.health=Math.min(this.maxHealth,this.health+20);
+          if(this.mode==='daily') {
+            const save=this.save;
+            ensureDaily(save,date??new Date());
+            if(save.daily.stamp===this.stamp) {
+              save.daily.wave=Math.max(save.daily.wave,this.wave);
+              save.daily.score=Math.max(save.daily.score,this.score);
+            }
+            save.records.wave=Math.max(save.records.wave,this.wave);
+            save.records.score=Math.max(save.records.score,this.score);
+            if(this.wave===6)this.earn('endless');
+            this.dirty=true;
+            this.extraction=this.wave%3===0;
+          }
+          this.notice(this.extraction?'星门开启 · 可撤离结算或继续挑战':'战斗结束 · 核心修复');
+          if(!this.extraction)this.intermission=2.4;
+        }
+        if (this.intermission) {
+          this.intermission=stepDown(this.intermission,dt);
+          if(!this.intermission) {
+            this.wave++;
+            if(this.mode==='rush')this.spawnRush();
+            else this.addWave();
+          }
+        }
       }
-      if (!this.intermission) {
-        this.bolts.length = 0;
-        this.intermission = 2.4;
-        this.notice('波次清除 · 核心修复');
-        this.health = Math.min(this.maxHealth, this.health + 20);
-      }
-      this.intermission = stepDown(this.intermission, dt);
-      if (!this.intermission) {
-        this.wave++;
-        this.addWave();
-      }
+    }
+    if(this.ready && !this.gateOpen) {
+      this.guide=3;
+      this.gateOpen=true;
     }
   }
 }

@@ -1,3 +1,4 @@
+import {fracture, surroundings} from './environment';
 import * as T from 'three';
 import { atmosphere } from './atmosphere';
 import { batch, flat, fuse, group, lathe, part, place, relief, tube } from './geometry';
@@ -62,11 +63,15 @@ function seal(p:T.Group,r:number,metal:T.Material,light:T.Material){
 
 export function landscape(scene:T.Scene,g:AetherfallGame){
   const sky=atmosphere(scene,g);
+  const background=surroundings(scene,g);
+  const cracks: Array<(time:number)=>void>=[];
+  const heat=radiance(0xff3c12,2,.1);
+  heat.name='phase-rim';
   const {world,platform,stone,rock,gild,bronze,accent,yellow,mineral,shade,rocks}=ruins(scene,g);
   const rng=randomSequence(170+g.index);
   const bridge=current(g.level.accent,true);
   const tiles=g.world.floors.map(f=>{
-    const moving=f.lift||f.travel||f.bridge;
+    const moving=f.lift||f.travel||f.bridge||f.brittle;
     const base=group(moving?scene:world,f.x,f.y,f.z);
     if(f.bridge){
       const deck=flat(base,'slab',bridge,0,0,0,1);
@@ -76,6 +81,13 @@ export function landscape(scene:T.Scene,g:AetherfallGame){
         part(base,'box',accent,side*(f.w/2-.23),.012,0,.067,.041,f.d);
       }
     }else platform(base,f.w,f.d,!!f.lift);
+    if(f.brittle)cracks.push(fracture(base,f));
+    if (!f.bridge) {
+      for(const side of [-1,1]){
+        part(base,'box',heat,0,.026,side*(f.d/2-.11),f.w,.025,.13);
+        part(base,'box',heat,side*(f.w/2-.11),.026,0,.13,.025,f.d);
+      }
+    }
     if(moving)batch(base);
     return base;
   });
@@ -104,7 +116,7 @@ export function landscape(scene:T.Scene,g:AetherfallGame){
     part(gate,'jewel',accent,Math.sin(a)*1.684,Math.cos(a)*1.684,.112,.068,.148,.058).rotation.z=-a;
   }
   fuse(frame);fuse(gate);
-  portal.visible=g.mode!=='daily';
+  portal.visible=g.mode!=='rush';
   const mist=softSpot(g.level.accent,.53,true);
   const spill=flat(scene,'slab',mist,g.world.portal.x,g.world.portal.y+.04,g.world.portal.z,5.22);
   const baseRing=lathe([[1.23,0],[1.29,.043],[1.29,.097],[1.19,.16],[1.077,.182],[0,.182]],48);
@@ -196,6 +208,9 @@ export function landscape(scene:T.Scene,g:AetherfallGame){
     animate(camera:T.Camera){
       const t=g.elapsed;
       sky.update(camera);
+      heat.opacity=sky.heat()*(.58+.18*Math.sin(4*t));
+      heat.visible=heat.opacity>.01;
+      background(t);
       door.material.uniforms.time.value=bridge.uniforms.time.value=t;
       gate.rotation.z=t*.32;
       gate.visible=door.visible=g.ready;
@@ -205,6 +220,7 @@ export function landscape(scene:T.Scene,g:AetherfallGame){
         place(o,f);
         o.visible=f.active;
       });
+      cracks.forEach(update=>update(t));
       nodes.forEach(update=>update());
       items.forEach(update=>update(t));
     }

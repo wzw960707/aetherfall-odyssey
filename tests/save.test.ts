@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach } from 'vitest';
-import { dailySeed, ensureDaily, loadSave, resetSave, saveGame, todayStamp } from '../src/save';
+import { applyBackup, readBackup, dailySeed, ensureDaily, loadSave, resetSave, saveGame, todayStamp } from '../src/save';
 
 const memory = new Map<string, string>();
 Object.defineProperty(globalThis, 'localStorage', {
@@ -119,5 +119,39 @@ describe('save recovery and migration', () => {
     expect(c.activated).toEqual([0]);
     expect(c.missingHealth).toBe(12);
     expect(c.enemyHealth).toEqual([18, 0, 280]);
+  });
+});
+
+describe('portable progression',()=>{
+  it('round-trips equipped slots, consumables, badges, records and a partial guard encounter',()=>{
+    const save=loadSave();
+    const ref=save.settings;
+    const data=structuredClone(save);
+    data.discovered=['sky','ember'];data.equipped=['sky','ember'];
+    data.supplies={heal:4,shock:8};data.badges=['rush'];data.achievements=['rush'];
+    data.records={floor:8,wave:26,score:12456,rush:[16.42,22]};
+    data.checkpoint={index:0,activated:[0,1,2],collected:[],defeated:[4],peak:5,elapsed:41,
+      guards:true,hits:4,dodges:1,falls:0,deaths:0,score:40};
+    const backup=readBackup(JSON.stringify(data));
+    expect(applyBackup(save,backup)).toBe(true);
+    expect(save.settings).toBe(ref);
+    expect(loadSave()).toEqual(backup);
+    expect(loadSave().checkpoint?.hits).toBe(4);
+    expect(loadSave().records.rush).toEqual([16.42,22]);
+  });
+  it('rejects invalid imports and never overwrites another tab',()=>{
+    const save=loadSave();save.shards=25;saveGame(save);
+    for(const bad of ['{','{}','null','{"version":2}', ' '.repeat(513000)])expect(()=>readBackup(bad)).toThrow();
+    const other=loadSave();other.shards=30;saveGame(other);
+    expect(applyBackup(save,readBackup(JSON.stringify(save)))).toBe(false);
+    expect(loadSave().shards).toBe(30);
+  });
+  it('bounds imported items, prevents unowned relics and sorts the local top ten',()=>{
+    const s=loadSave();
+    const clean=readBackup(JSON.stringify({...s,discovered:['sky'],equipped:['ember','sky','sky'],
+      supplies:{shock:-1,heal:800},records:{rush:[3,2,1,7,4,5,6,8,9,10,12,-1,'abc']}}));
+    expect(clean.supplies).toEqual({heal:99,shock:0});
+    expect(clean.equipped).toEqual(['sky']);
+    expect(clean.records.rush).toEqual([1,2,3,4,5,6,7,8,9,10]);
   });
 });

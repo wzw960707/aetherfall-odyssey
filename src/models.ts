@@ -3,7 +3,7 @@ import { bright, flat, fuse, group, lathe, part, place, plume, relief, tube } fr
 import { gem, radiance, softSpot, surface } from './materials';
 import type { AetherfallGame } from './game';
 import { contains } from './levels';
-import type { Enemy } from './opponents';
+import {mirrors, type Enemy} from './opponents';
 
 function mantle(body:T.Group,streamer:boolean){
   const fabric=surface('cloth');
@@ -243,7 +243,8 @@ export function warden(scene:T.Object3D){
     sword.rotation.set(-.82+swing*1.87,-.12,.76+attack*.39);
     white.color.setHex(0xc9ffff).multiplyScalar(4.5+g.charge*5);
     cape(t,speed);scarf(t,speed);
-    shield.visible=g.invulnerable>0;
+    shield.visible=g.invulnerable>0||g.shield;
+    shield.material.color.setHex(g.shield?0xffcb44:0x73eeff);
     wings.forEach(w=>w.visible=g.gliding);
     slash.visible=attack>0;
     slash.rotation.z=(g.chain===2?-1:1)*(attack-.5)*2.6;
@@ -255,11 +256,12 @@ export function warden(scene:T.Object3D){
 export function construct(scene:T.Object3D,e:Enemy){
   const root=group(scene),body=group(root,0,1,0),shell=group(body);
   const boss=e.kind==='boss',heavy=e.kind==='warden',ranged=e.kind==='sentinel';
-  const hue=boss?0xff590d:heavy?0xffb430:ranged?0xff308e:0xff482f;
+  const phantom=e.bossType==='phantom',giant=e.bossType==='colossus';
+  const hue=phantom?0xcc77ff:giant?0x4deeff:e.guardian?0xffdb4a:boss?0xff590d:heavy?0xffb430:ranged?0xff308e:0xff482f;
   const armor=surface('metal',boss?0x622736:0x493358),edge=surface('gold',heavy||boss?0xffde99:0xe2b4cd);
   const core=radiance(hue,4),iris=radiance(0xffefbf,4);
-  const mineral=boss?surface('lava',0x703328,hue,2.4):gem(hue,1.25);
-  const size=boss?1.85:heavy?1.23:ranged?.92:.81;
+  const mineral=boss&&!phantom&&!giant?surface('lava',0x703328,hue,2.4):gem(hue,1.25);
+  const size=e.guardian?1.48:boss?1.85:heavy?1.23:ranged?.92:.81;
   body.scale.setScalar(size);
   part(shell,lathe([[.01,-.77],[.245,-.45],[.414,-.31],[.471,.14],[.443,.37],[.219,.6],[0,.637]],12),armor);
   for(const y of [-.53,-.422,-.32]){
@@ -332,11 +334,27 @@ export function construct(scene:T.Object3D,e:Enemy){
     }
     fuse(halo);
   }
+  if(phantom) {
+    for(const side of [-1,1]) for(let i=0;i<5;i++) {
+      const fin=part(shell,'jewel',mineral,side*(.85+i*.14),.42+i*.096,.41,.16,1-i*.08,.12);
+      fin.rotation.z=-side*(.56+i*.17);
+    }
+  }
+  if(giant||e.guardian){
+    for(const side of [-1,1]) {
+      part(shell,'bevel',edge,side*.66,.49,0,.75,.39,.77).rotation.z=side*.32;
+      part(shell,'jewel',core,side*.65,.7,0,.12,.53,.16);
+    }
+  }
   fuse(shell);
   const contact=flat(root,'slab',softSpot(0x10071f,.74),0,.038,0,2*size);
-  const bar = group(root, 0, 2.24 * size, 0);
-  part(bar, 'box', bright(0x241421), 0, 0, 0, 1.25, 0.095, 0.01);
-  const hp = part(bar, 'box', bright(0xff735b), 0, 0, 0.018, 1.2, 0.056, 0.01);
+  const mirrorsFX=phantom?Array.from({length:8},()=>{
+    const prism=group(scene);
+    part(prism,'jewel',mineral,0,0,0,.34,.88,.34);
+    part(prism,'ring',core,0,0,0,.53);
+    return prism;
+  }):[];
+  const protection=part(root,'orb',bright(0x81caff,.15),0,size,0,1.13*size);
   const aim = flat(root, 'ring', bright(0xffdb78), 0, 0.052, 0, size * 0.94);
   const warn = group(scene);
   flat(warn, 'ring', radiance(0xff2517, 3.6), 0, 0.055, 0, 1);
@@ -345,11 +363,13 @@ export function construct(scene:T.Object3D,e:Enemy){
   const fan = boss
     ? Array.from({ length: 6 }, () => part(scene, 'box', line.material, 0, 0, 0, 0.075, 0.045, 1))
     : [];
-  return (g: AetherfallGame, camera: T.Camera) => {
+  return (g:AetherfallGame, e?:Enemy) => {
+    for(const prism of mirrorsFX)prism.visible=false;
     for (const ray of fan) ray.visible = false;
-    root.visible = !e.dead;
+    root.visible = !!e && !e.dead && !g.dormant(e);
     warn.visible = line.visible = false;
-    if (e.dead) return;
+    if (!e || !root.visible) return;
+    protection.visible=g.protectedByOre(e);
     const t = g.elapsed * 3 + e.id;
     place(root, e);
     root.rotation.y = -e.facing;
@@ -359,6 +379,7 @@ export function construct(scene:T.Object3D,e:Enemy){
     contact.visible=g.world.floors.some(f=>contains(f,e)&&Math.abs(e.y-f.y)<.12);
     const impact=Math.min(1,e.flash/.13);
     armor.emissive.setHex(e.transition?0xff3504:0xffd3b4).multiplyScalar(e.transition?1.28:impact*2.8);
+    if(e.burn>0)armor.emissive.setHex(0xff3c08).multiplyScalar(.86+.38*Math.sin(6*t));
     armor.roughness=1-impact*.51;
     core.color.setHex(e.action?0xff2717:boss&&e.phase===3?0xffde65:hue).multiplyScalar(3.44+impact*2+Math.sin(t)*.58);
     rotor.rotation.z=g.elapsed*(e.action?5:1.43);
@@ -372,17 +393,21 @@ export function construct(scene:T.Object3D,e:Enemy){
       arm.rotation.z = (i ? 1 : -1) * (0.23 + (e.phase - 1) * 0.21);
     });
     aim.visible = g.target === e;
-    bar.visible = !boss && (e.alert || aim.visible);
-    bar.quaternion.copy(root.quaternion).invert().multiply(camera.quaternion);
-    hp.scale.x = (1.2 * e.hp) / e.maxHp;
-    hp.position.x = (hp.scale.x - 1.2) / 2;
     if (e.action) {
       const { at, radius, kind } = e.action;
       warn.visible = true;
       place(warn, at);
       warn.scale.set(radius, 1, radius);
       tele.scale.setScalar(1 - e.action.time / e.action.duration);
-      if (kind !== 'slam' && kind !== 'meteor') {
+      if(kind==='prism'){
+        mirrors(e,at).forEach((pos,i)=>{
+          const prism=mirrorsFX[i];
+          prism.visible=true;
+          place(prism,pos);
+          prism.rotation.y=g.elapsed*3;
+        });
+      }
+      if (kind === 'bolt' || kind==='fan'||kind==='lunge') {
         line.visible = true;
         line.position.set((e.x + at.x) / 2, (e.y + at.y) / 2 + 0.19, (e.z + at.z) / 2);
         line.rotation.y = -e.facing;

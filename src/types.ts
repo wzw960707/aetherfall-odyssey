@@ -1,6 +1,9 @@
 export type LevelId = 'sky' | 'crystal' | 'ember';
 export type EnemyKind = 'sentinel' | 'stalker' | 'warden' | 'boss';
-export type Mode = 'story' | 'daily' | 'veteran';
+export type Mode = 'story' | 'daily' | 'veteran' | 'tower' | 'rush';
+export type Supply = 'heal' | 'shock';
+export type Boss = 'ash' | 'phantom' | 'colossus';
+export type Drop = 'overload' | 'haste' | 'shield';
 export type Upgrade = 'core' | 'edge' | 'flux' | 'echo';
 export interface Point {
   x: number;
@@ -20,6 +23,9 @@ export interface Checkpoint {
   deaths: number;
   falls: number;
   peak: number;
+  hits?: number;
+  dodges?: number;
+  guards?: boolean;
 }
 export interface SaveData {
   version: 1;
@@ -28,7 +34,11 @@ export interface SaveData {
   xp: number;
   bestCombo: number;
   upgrades: Partial<Record<Upgrade, number>>;
-  discovered: string[];
+  discovered: LevelId[];
+  equipped: LevelId[];
+  supplies: Record<Supply,number>;
+  badges: string[];
+  records: { wave: number; score: number; floor: number; rush: number[] };
   cleared: LevelId[];
   bestTimes: Partial<Record<LevelId, number>>;
   veteran: LevelId[];
@@ -44,6 +54,6 @@ export interface SaveData {
     muted: boolean;
     invertY: boolean;
   };
-  daily: { stamp: string; score: number; completed: boolean };
+  daily: { stamp: string; score: number; completed: boolean; wave: number };
   dailyWins: number;
 }

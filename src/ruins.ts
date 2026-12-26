@@ -252,7 +252,7 @@ export function ruins(scene:T.Scene,g:AetherfallGame){
     }
     if(lift)flat(base,'ring',accent,0,.031,0,1.32);
   }
-  if(sky){
+  if(sky && g.mode!=='tower' && g.mode!=='rush'){
     for(const side of [-1,1]){
       tree(world,side*11.4,0,.28,1.42,side<0);
       tree(world,side*10.75,g.mode==='daily'?0:.7,g.mode==='daily'?-5:-7.6,1.08,side>0);

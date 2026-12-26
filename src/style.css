@@ -1135,3 +1135,168 @@ body.still * {
   #hud .vitals { width: 28vw }
   body:not(.touch) #hud .objective { right: 8px; left: auto; transform: none }
 }
+
+.enemy-meter, .threat-arc {
+  position: absolute;
+  pointer-events: none;
+}
+.enemy-meter {
+  height: 7px;
+  width: 58px;
+  background: #211522ef;
+  padding: 1px;
+  border: 1px solid #fac59c99;
+  border-radius: 3px;
+}
+.enemy-meter i {
+  display: block;
+  height: 100%;
+  transform-origin: left;
+  background: linear-gradient(90deg,#e43c42,#ff967b);
+}
+.enemy-meter b {
+  display: block;
+  position: absolute;
+  color: #ffe4ac;
+  font-size: 11px;
+  white-space: nowrap;
+  bottom: 7px;
+  left: 50%;
+  transform: translateX(-50%);
+  text-shadow: 0 1px 4px black, 0 0 3px black;
+}
+.enemy-meter.targeted { border-color: #ffdc64; box-shadow: 0 0 5px #ffdc64 }
+.threat-arc {
+  width: 58px;
+  height: 30px;
+  border-radius: 60% 60% 0 0;
+  border-top: 5px solid #ff4c37;
+  filter: drop-shadow(0 1px 4px #710000);
+  z-index: 1;
+}
+.threat-arc i,.threat-arc b { display: none }
+#compass-detail.healing { color: #89ffcf; border-color: #76ffb7; background: #073628eb }
+#buffs { color: #ffe390; font-weight: 600; font-size: 12px; margin-top: 2px }
+#stamina-text.warning { color: #ffaf90; animation: energy-warning .38s alternate infinite }
+@keyframes energy-warning { to {color: #fff; text-shadow: 0 0 6px red } }
+#supply-belt {
+  display: flex;
+  gap: 6px;
+  left: var(--pad);
+  bottom: calc(var(--pad) + 82px);
+}
+#supply-belt button {
+  pointer-events: auto;
+  touch-action: none;
+  padding: 5px 8px;
+  min-height: 36px;
+  font-size: 12px;
+  color: #a2ffde;
+  background: #05182ce3;
+  border-radius: 8px;
+  letter-spacing: 0;
+}
+#supply-belt button + button {color:#94e7ff}
+#supply-belt button.held {background:#28586c}
+.touch #supply-belt {
+  bottom: calc(var(--bottom) + var(--stick) + 9px);
+  left: var(--left);
+}
+.touch #supply-belt button {min-height:44px; min-width:50px}
+.touch #hud:has(#supply-belt:not([hidden])) #tips {display:none}
+.touch #hud:has(#supply-belt:not([hidden])) #interact {
+  right: var(--right); left:auto; transform:none;
+  max-width: 48%;
+  white-space: normal;
+  bottom: calc(var(--bottom) + var(--stick) + 9px);
+}
+@media (max-width: 740px), (max-aspect-ratio: 1/1) {
+  #hud #buffs {font-size:11px; line-height:15px}
+  #hud .objective:has(#buffs:not([hidden])) #objective-hint {display:none}
+  #hud #objective-progress {font-size:11px}
+  #hud .objective strong {font-size:12px; margin-left:5px}
+  .touch #supply-belt button {font-size:11px; padding:4px}
+}
+@media (max-height: 490px) and (orientation: landscape) {
+  #hud #supply-belt {bottom:calc(var(--bottom, 10px) + 106px)}
+}
+
+/* Keep the title controls within the safe viewport with seven destinations. */
+.brand {margin-bottom:clamp(10px,3vh,42px)}
+.title-card {top:49%}
+nav button:not(.primary) {height:clamp(36px,5.55vh,64px)}
+.combo-guide {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  flex-wrap:wrap;
+  gap:.43em;
+  color:var(--gold);
+  margin: 1.3em 0;
+  font-size:13px;
+}
+#title-combo .combo-guide {
+  margin: 1.6vh auto 0;
+  text-shadow:0 1px 4px #071328;
+  font-size:12px;
+}
+#title-combo kbd {background:#091b32a6; font-size:11px}
+#showcase {color:var(--gold); letter-spacing:.03em}
+.blessings {
+  display:grid;
+  grid-template-columns:repeat(3,1fr);
+  gap:12px;
+  margin-top:18px;
+}
+.blessings button {
+  flex-direction:column;
+  min-height:150px;
+  padding:18px 10px;
+  border-color:#ffda8c66;
+  background:radial-gradient(ellipse at top,#2b5366,#0b1c31);
+}
+.blessings .icon {width:32px; height:32px; color:var(--gold)}
+.blessings button strong {font-size:18px}
+#decision-screen .inventory, #settings-screen .buttons,
+#trials-screen article button { margin:16px 0 0 }
+#decision-screen .inventory {margin-bottom:16px}
+.records {columns:2; font-variant-numeric:tabular-nums; color:var(--gold)}
+.records li {padding:.45em}
+.medals article.earned strong {color:#ffe4a6}
+.medals article.earned p {margin-bottom:12px}
+.medals button[aria-pressed="true"],.relics button[aria-pressed="true"] {color:#9af5da;border-color:#92fce299}
+#result-screen .stats div:first-child {
+  border-color: #ffd697ad;
+  background:linear-gradient(150deg,#9f713c66,#462f2966);
+}
+#result-screen .stats div:first-child strong {color:var(--gold);font:italic 700 26px Georgia,serif}
+@media(max-width:700px){
+  .blessings {grid-template-columns:1fr}
+  .blessings button {min-height:88px; gap:5px; padding:12px}
+  .blessings .icon {width:19px;height:19px}
+  #showcase {font-size:11px}
+  footer {letter-spacing:0}
+  #title-combo .combo-guide {font-size:10px;gap:.3em}
+}
+@media(max-height:680px) {
+  nav button:not(.primary) {height:max(31px,5.3vh)}
+  .brand {margin-bottom:8px}
+  .touch .title-card {top:50%}
+  .touch #title-combo .combo-guide {margin-top:6px}
+}
+@media(max-height:490px) and (orientation:landscape) {
+  #title-combo {display:none}
+  .title-card nav button:not(.primary) {height:32px}
+  .title-card nav {gap:1px}
+  .touch .title-card nav {grid-template-columns:1fr 1fr; gap:5px; width:100%}
+  .touch .title-card nav button {gap:5px; font-size:14px; letter-spacing:0; padding:0 4px}
+  .touch .title-card nav .primary {grid-column:1/-1}
+  .touch .title-card nav #daily-dot {display:none}
+}
+
+@media (max-height: 590px) and (orientation: portrait) {
+  .touch .title-card {top:52%}
+  .touch .title-card .crest {display:none}
+  .touch .title-card nav button {height:44px}
+  .touch #title-combo .combo-guide {margin-top:5px}
+}

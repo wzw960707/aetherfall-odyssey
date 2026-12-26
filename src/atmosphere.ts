@@ -200,7 +200,7 @@ export function atmosphere(scene:T.Scene,g:AetherfallGame) {
 
   const random=randomSequence(814+g.index);
   const geometry=new T.BufferGeometry();
-  const points=Float32Array.from({length:3*(ember?1300:640)},()=>random());
+  const points=Float32Array.from({length:3*2400},()=>random());
   geometry.setAttribute('position',new T.BufferAttribute(points,3));
   const motes=new T.Points(geometry,new T.ShaderMaterial({
     uniforms:{time,tint:{value:new T.Color(ember?0xff5b12:sky?0xffdf89:0x84faff).multiplyScalar(3)}},
@@ -234,8 +234,23 @@ export function atmosphere(scene:T.Scene,g:AetherfallGame) {
   }));
   motes.frustumCulled=false;
   scene.add(motes);
-  return {sun,probe:(renderer:T.WebGLRenderer)=>skyProbe(renderer,dome,peaks),update(camera:T.Camera){
+  const horizon=edge.clone(),zenith=dome.material.uniforms.zenith.value.clone();
+  const normalFog=scene.fog.density, tint=motes.material.uniforms.tint.value.clone();
+  const red=new T.Color(0xff2809), smoke=new T.Color(0x8a1533);
+  let heat=0,last=g.elapsed;
+  return {sun,heat:()=>heat,probe:(renderer:T.WebGLRenderer)=>skyProbe(renderer,dome,peaks),update(camera:T.Camera){
     time.value=g.elapsed;
+    const phase=g.boss?.phase??1;
+    heat+=((phase-1)/2-heat)*(1-Math.exp(-5*(g.elapsed-last)));
+    last=g.elapsed;
+    edge.copy(horizon).lerp(red,heat*.83);
+    dome.material.uniforms.zenith.value.copy(zenith).lerp(smoke,heat*.86);
+    if(scene.fog instanceof T.FogExp2) {
+      scene.fog.density=normalFog*(1+heat*.37);
+      scene.fog.color.copy(fog).lerp(red,heat*.54);
+    }
+    motes.material.uniforms.tint.value.copy(tint).lerp(red,heat*.65);
+    geometry.setDrawRange(0,Math.floor((ember?1200:640)+1200*heat));
     dome.position.copy(camera.position);
     if(lava) {
       lava.emissiveIntensity=3.5+Math.sin(g.elapsed*1.7)*.4;

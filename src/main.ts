@@ -3,13 +3,13 @@ import { bindTouch } from './touch';
 import { AetherfallGame } from './game';
 import { clamp, LEVELS } from './levels';
 import { AudioDirector } from './audio';
-import { dailySeed, ensureDaily, KEY, loadSave, resetSave, saveChangedElsewhere, saveGame } from './save';
-import { buy } from './progression';
+import { applyBackup, readBackup, dailySeed, ensureDaily, KEY, loadSave, resetSave, saveChangedElsewhere, saveGame } from './save';
+import { buy, equip, stock, medals, type Medal } from './progression';
 import { panorama } from './panorama';
 import { icon } from './icons';
 import { hudMarkup, updateHud, showDamage, clearDamage } from './hud';
-import { panel, title, type Panel } from './menus';
-import type { Mode, Upgrade, SaveData } from './types';
+import { comboGuide, panel, title, type Panel } from './menus';
+import type { LevelId, Supply, Mode, Upgrade, SaveData } from './types';
 import type { View } from './view';
 
 const byId = (id: string) => document.getElementById(id)!;
@@ -25,6 +25,8 @@ const menu = byId('title-screen'),
 hud.innerHTML = hudMarkup;
 panorama(cover);
 const save = ensureDaily(loadSave());
+let pendingBackup: SaveData | undefined;
+byId('title-combo').innerHTML=comboGuide();
 const audio = new AudioDirector(save.settings);
 const stack: Panel[] = [];
 let game: AetherfallGame | undefined;
@@ -38,7 +40,7 @@ let error = '',
   drag = false;
 let previousFocus: HTMLElement | null = null;
 function notify(text: string) {
-  message.textContent = text;
+  message.textContent = document.body.classList.contains('touch')?text.replace('[F] ',''):text;
   message.hidden = false;
   clearTimeout(hideMessage);
   hideMessage = window.setTimeout(() => (message.hidden = true), 2400);
@@ -61,6 +63,7 @@ function persist() {
 }
 function titleInfo() {
   ensureDaily(save);
+  byId('showcase').textContent=save.badges.filter(k=>Object.hasOwn(medals,k)).map(k=>'✦ '+medals[k as Medal][0]).join('　');
   byId('daily-dot').hidden = save.daily.completed;
   const sound = byId('sound-btn');
   sound.innerHTML = icon(save.settings.muted ? 'muted' : 'speaker');
@@ -102,8 +105,10 @@ function drawPanel() {
   overlay.hidden = false;
   menu.inert = hud.inert = true;
   overlay.innerHTML = panel(current, save, game, error);
+  if(current==='import' && pendingBackup) byId('backup-info').textContent=
+    '通关 '+pendingBackup.cleared.length+' / 3　·　星屑 '+pendingBackup.shards+'　·　经验 '+pendingBackup.xp;
   const focus =
-    overlay.querySelector<HTMLElement>('.primary, .choice:not(:disabled), input') ??
+    overlay.querySelector<HTMLElement>('.primary, .choice:not(:disabled), [data-action]:not(:disabled), input:not([hidden])') ??
     overlay.querySelector<HTMLElement>('button')!;
   focus.focus({ preventScroll: true });
 }
@@ -115,6 +120,8 @@ function openPanel(next: Panel) {
   drawPanel();
 }
 function close() {
+  if(stack.at(-1)==='decision')return;
+  if(stack.at(-1)==='import')pendingBackup=undefined;
   const current = stack.pop();
   if (stack.length) {
     drawPanel();
@@ -166,9 +173,10 @@ async function launch(index: number, mode: Mode = 'story', restore = false) {
     game = next;
     persist();
     resume();
-    if (document.hidden) openPanel('pause');
-    if (mode !== 'daily' && (restore || !document.body.classList.contains('touch')))
-      notify((restore ? '已恢复 · ' : '') + game.level.name + '　·　' + game.level.objective);
+    if(game.decision)openPanel('decision');
+    else if (document.hidden) openPanel('pause');
+    if ((mode==='story'||mode==='veteran') && (restore || !document.body.classList.contains('touch')))
+      notify((restore ? '已恢复 · ' : '') + game.level.name + '　·　' + game.objective.label);
   } catch (err) {
     error =
       err instanceof Error && err.message === 'webgl'
@@ -209,6 +217,7 @@ function tick(now: number) {
   frame = requestAnimationFrame(tick);
 }
 function completedByInput() {
+  if(game?.decision){openPanel('decision');return;}
   if (!game?.finished) return;
   for (const event of game.events) audio.play(event.effect);
   game.events.length = 0;
@@ -221,6 +230,35 @@ app.addEventListener('click', (e) => {
   audio.start();
   audio.sound('menu');
   const { menu: next, index, mode, buy: key } = b.dataset;
+  const {action, equip:relic, stock:item, badge}=b.dataset;
+  if(action && game?.decision) {
+    const revision=game.revision;
+    if(!game.choose(action))return;
+    persist();
+    if(game.revision!==revision)view!.load(game);
+    if(game.finished) {
+      stack.length=0;
+      completedByInput();
+    } else if(game.decision) drawPanel();
+    else resume();
+    return;
+  }
+  if(relic||item||badge) {
+    const y=overlay.querySelector('.modal')!.scrollTop;
+    if(relic && !equip(save,relic as LevelId))return;
+    if(item && !stock(save,item as Supply))return;
+    if(badge && save.achievements.includes(badge)) {
+      if(save.badges.includes(badge))save.badges=save.badges.filter(k=>k!==badge);
+      else if(save.badges.length<3)save.badges.push(badge);
+    }
+    game?.refresh();
+    persist();
+    titleInfo();
+    drawPanel();
+    overlay.querySelector('.modal')!.scrollTop=y;
+    overlay.querySelector<HTMLElement>(relic?'[data-equip="'+relic+'"]':item?'[data-stock="'+item+'"]':'[data-badge="'+badge+'"]')?.focus({preventScroll:true});
+    return;
+  }
   if ('close' in b.dataset) {
     close();
     return;
@@ -269,6 +307,30 @@ app.addEventListener('click', (e) => {
       titleInfo();
       persist();
       break;
+    case 'export-save': {
+      game?.checkpoint();
+      const url=URL.createObjectURL(new Blob([JSON.stringify(save,null,2)],{type:'application/json'}));
+      const link=document.createElement('a');
+      link.href=url;
+      link.download='aetherfall-'+new Date().toISOString().slice(0,10)+'.json';
+      link.click();
+      window.setTimeout(()=>URL.revokeObjectURL(url),30000);
+      break;
+    }
+    case 'import-save':
+      byId('backup-file').click();
+      break;
+    case 'confirm-import':
+      if(!pendingBackup || !applyBackup(save,pendingBackup)) {
+        storageStatus(false);
+        return;
+      }
+      pendingBackup=undefined;
+      game=undefined;
+      audio.configure();
+      home();
+      notify('存档已导入');
+      break;
     case 'confirm-reset': {
       if (saveChangedElsewhere(save)) {
         storageStatus(false);
@@ -286,6 +348,21 @@ app.addEventListener('click', (e) => {
     case 'reload':
       location.reload();
       break;
+  }
+});
+overlay.addEventListener('change',async e=>{
+  const input=e.target as HTMLInputElement;
+  if(input.id!=='backup-file'||!input.files?.length)return;
+  const file=input.files[0];
+  input.value='';
+  try {
+    if(file.size>512000)throw new Error();
+    const data=readBackup(await file.text());
+    if(!input.isConnected)return;
+    pendingBackup=data;
+    openPanel('import');
+  }catch{
+    notify('存档格式不正确，原有进度未更改');
   }
 });
 overlay.addEventListener('input', (e) => {
@@ -306,6 +383,8 @@ overlay.addEventListener('input', (e) => {
   persist();
 });
 const inputs = [
+  'Digit1',
+  'Digit2',
   'KeyW',
   'KeyA',
   'KeyS',

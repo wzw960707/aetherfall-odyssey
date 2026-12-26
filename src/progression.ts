@@ -1,4 +1,4 @@
-import type { EnemyKind, SaveData, Upgrade } from './types';
+import type { EnemyKind, SaveData, Upgrade, LevelId, Supply } from './types';
 import { MAX_RANK } from './save';
 
 export const upgrades: Record<Upgrade, { name: string; desc: string; price: number }> = {
@@ -24,7 +24,7 @@ export function stats(save: SaveData) {
     energy: 26 * (1 + flux * 0.18),
     dash: 0.8 - flux * 0.06,
     shot: 1 + echo * 0.2,
-    reach: 1.4 + 0.2 * echo,
+    reach: 1.4 + 0.2 * echo + (save.equipped.includes('crystal') ? 1.25 : 0),
   };
 }
 export function cost(save: SaveData, key: Upgrade) {
@@ -48,6 +48,10 @@ export const medals = {
   clean: ['凌空', '无阵亡无坠落完成远征'],
   daily: ['逐日', '完成一次每日挑战'],
   veteran: ['无畏', '完成全部精英远征'],
+  tower: ['摘星', '通过星环试炼第 4 层'],
+  rush: ['破晓', '完成执政官连战'],
+  endless: ['逆流', '通过每日猎场第 6 波'],
+  guardian: ['破阵', '击败星门精英守卫'],
 } as const;
 export type Medal = keyof typeof medals;
 export function award(save: SaveData, key: Medal) {
@@ -56,3 +60,46 @@ export function award(save: SaveData, key: Medal) {
   save.shards += 20;
   return true;
 }
+
+export const relics: Record<LevelId, string> = {
+  sky: '二段跳高度 +15%，滑翔消耗 −40%，空中轻击短暂滞空',
+  crystal: '能量弹命中后弹射一名附近敌人，拾取半径 +1.25 米',
+  ember: '完美闪避留下火焰脉冲，灼烧范围内敌人 3 秒',
+};
+export const supplies = {
+  heal: {name:'应急修复液',price:35,description:'恢复 50% 最大生命',key:'1'},
+  shock: {name:'以太震荡弹',price:55,description:'破除 9 米内护甲，眩晕普通敌人',key:'2'},
+};
+
+export function stock(save: SaveData, key: Supply, discount = false) {
+  const price = Math.ceil(supplies[key].price * (discount ? 0.6 : 1));
+  if (save.shards < price || save.supplies[key] >= 99) return false;
+  save.shards -= price;
+  save.supplies[key]++;
+  return true;
+}
+
+export function equip(save: SaveData, id: LevelId) {
+  if (!save.discovered.includes(id)) return false;
+  if (save.equipped.includes(id)) save.equipped = save.equipped.filter(k=>k!==id);
+  else if (save.equipped.length < 2) save.equipped.push(id);
+  else return false;
+  return true;
+}
+
+export const blessings = {
+  blade: ['碎星刃','近战伤害 +25%'],
+  prism: ['散射棱镜','能量弹伤害 +35%'],
+  life: ['长生枝','最大生命 +25，立即恢复 25 点'],
+  speed: ['流光印','攻击与蓄力速度 +15%'],
+  vigor: ['回风','动能恢复速度 +35%'],
+  drain: ['余烬','每次击杀恢复 8 点生命'],
+} as const;
+export type Blessing = keyof typeof blessings;
+export const affixes = {
+  wind:['狂风','平台边缘有侧向风力'],
+  shell:['共鸣护盾','矿簇 7 米内敌人减伤 40%'],
+  rapid:['疾速','前摇缩短，远程攻击二连发'],
+} as const;
+export type Affix = keyof typeof affixes;
+export const bossNames = { ash:'阿什拉 · 熔心执政官', phantom:'晶窟领航员幻影', colossus:'苍穹巨像' };

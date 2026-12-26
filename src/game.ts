@@ -24,6 +24,7 @@ export { LEVELS };
 export type Effect =
   | 'slash'
   | 'smash'
+  | 'armorBreak'
   | 'cast'
   | 'hit'
   | 'kill'
@@ -125,6 +126,9 @@ export class AetherfallGame {
   invulnerable = 0;
   evadeTimer = 0;
   hurtFlash = 0;
+  perfectTime = 0;
+  hostileTime = 0;
+  lastDeath?: Point & { facing: number };
   /** Directional impulse applied to the player after a hit. */
   readonly knockback = point(0, 0, 0);
   hitStop = 0;
@@ -136,6 +140,9 @@ export class AetherfallGame {
   attackDuration = 0;
   heavyCooldown = 0;
   charge = 0;
+  /** Power survives key release until the swing ends. Chain zero denotes a heavy swing. */
+  attackPower = 0;
+  get heavyAttack() { return this.attackTime > 0 && this.chain === 0; }
   projectileCooldown = 0;
   target: Enemy | null = null;
   safe = { ...spawn };
@@ -785,10 +792,11 @@ export class AetherfallGame {
       this.chain = this.elapsed - this.lastAttack < 0.85 ? (this.chain % 3) + 1 : 1;
       this.lastAttack = this.elapsed;
     }
+    this.attackPower = heavy ? power : 0;
     this.attackDuration = this.attackTime = (heavy ? 0.48 : this.chain === 3 ? 0.4 : 0.255)/this.hasteFactor;
     if(!heavy && !this.ground && this.save.equipped.includes('sky')) this.airborneHold=0.09;
     this.attackCooldown = this.attackTime;
-    this.emit(heavy ? 'smash' : 'slash', p, this.chain);
+    this.emit(heavy ? 'smash' : 'slash', p, heavy ? power : this.chain);
     const damage = Math.round(
       (heavy ? 39 + power * 46 : [0, 19, 23, 34][this.chain]) * this.attributes.melee,
     );
@@ -817,7 +825,7 @@ export class AetherfallGame {
       life: friendly ? 1.35 : 3.6,
     });
   }
-  private strike(e: Enemy, damage: number, heavy = false, source:'melee'|'shot'|'fire'='melee') {
+  private strike(e: Enemy, damage: number, heavy = false, source:'melee'|'shot'|'fire'='melee', travel?: Point) {
     if (e.dead || e.transition > 0) return;
     e.revealed=3;
     if(this.protectedByOre(e))damage=Math.ceil(damage*0.6);
@@ -831,6 +839,7 @@ export class AetherfallGame {
       e.broken=2;
       e.action = null;
       e.cooldown = 1.3;
+      this.emit('armorBreak', e, this.attackPower);
       this.notice('重卫破甲');
     }
     const boss = e.kind === 'boss';
@@ -847,11 +856,12 @@ export class AetherfallGame {
     this.score += dealt * 2 + this.combo * 3;
     this.dirty = true;
     this.hitStop = heavy ? 0.085 : 0.045;
-    const awayX = e.x - this.player.x, awayZ = e.z - this.player.z;
-    const away = Math.hypot(awayX, awayZ) || 1;
+    // Ricochets and fast projectiles can strike from behind the target.
+    const awayX = travel?.x ?? e.x - this.player.x, awayZ = travel?.z ?? e.z - this.player.z;
+    const away = Math.hypot(awayX, awayZ);
     const impulse = boss ? (heavy ? 1.1 : .45) : heavy ? 5.4 : source === 'fire' ? 1.1 : 2.1;
-    e.knockback.x += awayX / away * impulse;
-    e.knockback.z += awayZ / away * impulse;
+    e.knockback.x = (away ? awayX / away : Math.sin(this.facing)) * impulse;
+    e.knockback.z = (away ? awayZ / away : -Math.cos(this.facing)) * impulse;
     this.emit('hit', point(e.x, e.y + (boss ? 1.25 : 0), e.z), dealt);
     if (e.hp <= 0) {
       e.dead = true;
@@ -882,7 +892,7 @@ export class AetherfallGame {
         e.bossType==='phantom'?'幻影增多 · 避开交叉火力':e.bossType==='colossus'?'震波强化 · 起跳躲避':
         e.phase === 2 ? '第二形态 · 流焰弹幕' : '最终形态 · 熔火天降');
       this.emit('phase', e, e.phase);
-      this.emit('roar', e, e.phase);
+      if (boss) this.emit('roar', e, e.phase);
     }
   }
   hurt(damage: number, from?: Point) {
@@ -892,6 +902,7 @@ export class AetherfallGame {
         this.evadeTimer = 0;
         this.stamina = Math.min(100, this.stamina + 20);
         this.dashCooldown = 0;
+        this.perfectTime = .36;
         this.emit('perfect');
         this.dodges++;
         this.dirty=true;
@@ -915,14 +926,13 @@ export class AetherfallGame {
     this.dirty = true;
     this.invulnerable = 0.7;
     this.hurtFlash = 0.3;
-    const source = from ?? this.enemies.find(e => e.action)?.home;
-    const dx = source ? this.player.x - source.x : Math.sin(this.facing);
-    const dz = source ? this.player.z - source.z : -Math.cos(this.facing);
-    const length = Math.hypot(dx, dz) || 1;
-    this.knockback.x = dx / length * (hit >= 20 ? 4.5 : 2.4);
-    this.knockback.z = dz / length * (hit >= 20 ? 4.5 : 2.4);
-    this.velocity.x += this.knockback.x;
-    this.velocity.z += this.knockback.z;
+    const source = from ?? this.enemies.find(e => e.action);
+    const dx = source ? this.player.x - source.x : 0;
+    const dz = source ? this.player.z - source.z : 0;
+    const length = Math.hypot(dx, dz);
+    const impulse = hit >= 20 ? 4.5 : 2.4;
+    this.knockback.x = (length ? dx / length : -Math.sin(this.facing)) * impulse;
+    this.knockback.z = (length ? dz / length : Math.cos(this.facing)) * impulse;
     this.combo = 0;
     this.emit('hurt', this.player, hit);
     if (!this.health) this.recover(true);
@@ -937,6 +947,7 @@ export class AetherfallGame {
     this.jumps = this.dashTimer = this.evadeTimer = this.combo = this.attackTime = this.hitStop = 0;
     this.attackCooldown = this.heavyCooldown = this.projectileCooldown = this.dashCooldown = 0;
     this.lastAttack = -5;
+    this.attackPower = this.hurtFlash = this.perfectTime = 0;
     this.gliding = this.glideWarning = this.updraft = false;
     this.airborneHold=0;
     this.target = null;
@@ -948,6 +959,7 @@ export class AetherfallGame {
     if (this.finished) return;
     if (death) {
       this.deaths++;
+      this.lastDeath = { ...this.player, facing: this.facing };
       if(this.mode==='tower'||this.mode==='rush'){
         this.failed=this.finished=this.dirty=true;
         this.releaseInputs();
@@ -972,6 +984,7 @@ export class AetherfallGame {
     this.hazards.length = this.bolts.length = 0;
     for (const e of this.enemies) {
       e.action = null;
+      e.flash = e.knockback.x = e.knockback.z = 0;
       e.cooldown = 2;
       if (dist(e, this.player) < 5) {
         e.x = e.home.x;
@@ -1071,11 +1084,13 @@ export class AetherfallGame {
     else if(this.airborneHold && v.y<=0)v.y=0;
     else v.y -= 22 * dt;
     const drift=this.crosswind;
-    p.x += (v.x+drift + this.knockback.x) * dt;
+    // Integrate the impulse once, independently of input acceleration.
+    const decay = Math.exp(-dt * 12);
+    p.x += (v.x + drift) * dt + this.knockback.x * (1 - decay) / 12;
     p.y += v.y * dt;
-    p.z += (v.z + this.knockback.z) * dt;
-    this.knockback.x *= Math.exp(-dt * 12);
-    this.knockback.z *= Math.exp(-dt * 12);
+    p.z += v.z * dt + this.knockback.z * (1 - decay) / 12;
+    this.knockback.x *= decay;
+    this.knockback.z *= decay;
     const sanctuary=this.world.floors[0];
     if(sanctuary.radius) {
       const r=dist(p,sanctuary),limit=sanctuary.radius-.65;
@@ -1169,11 +1184,12 @@ export class AetherfallGame {
     }
   }
 
-  private projectiles(dt: number) {
+  private projectiles(playerDt: number, hostileDt: number) {
     const p = this.player;
     for (let i = this.bolts.length - 1; i >= 0; i--) {
       const b = this.bolts[i];
       if (!b) break;
+      const dt = b.friendly ? playerDt : hostileDt;
       if(b.delay && b.delay>0){b.delay=stepDown(b.delay,dt);continue;}
       b.life -= dt;
       b.x += b.v.x * dt;
@@ -1188,7 +1204,7 @@ export class AetherfallGame {
             b.y < e.y + (e.kind === 'boss' ? 3.8 : 2.2),
         );
         if (hit) {
-          this.strike(hit, b.damage,false,'shot');
+          this.strike(hit, b.damage,false,'shot',b.v);
           if(!b.ignore && this.save.equipped.includes('crystal')) {
             const next=this.livingTargets.filter(e=>e!==hit && distance(hit,e)<=9)
               .sort((a,c)=>distance(a,hit)-distance(c,hit))[0];
@@ -1197,7 +1213,7 @@ export class AetherfallGame {
           b.life = 0;
         }
       } else if (dist(b, p) < 0.68 && Math.abs(b.y - p.y - 0.9) < 1) {
-        this.hurt(b.damage, b);
+        this.hurt(b.damage, point(p.x - b.v.x, p.y, p.z - b.v.z));
         b.life = 0;
       }
       if (b.life <= 0) this.bolts.splice(i, 1);
@@ -1205,11 +1221,11 @@ export class AetherfallGame {
     for (let i = this.hazards.length - 1; i >= 0; i--) {
       const h = this.hazards[i];
       if (!h) break;
-      h.remaining -= dt;
+      h.remaining -= hostileDt;
       if(h.shockwave) {
         if(!h.owner.dead && Math.abs(dist(p,h)-h.radius*(1-h.remaining/h.duration))<waveWidth &&
             Math.abs(p.y-h.y)<1 && h.damage>0) {
-          this.hurt(h.damage, h.owner);
+          this.hurt(h.damage, h);
           h.damage=0;
         }
         if(h.remaining<=0||h.owner.dead)this.hazards.splice(i,1);
@@ -1219,7 +1235,7 @@ export class AetherfallGame {
         this.hazards.splice(i, 1);
         if (!h.owner.dead) {
           this.emit('smash', h, -1);
-          if (dist(p, h) <= h.radius && Math.abs(p.y - h.y) < 1.4) this.hurt(h.damage, h.owner);
+          if (dist(p, h) <= h.radius && Math.abs(p.y - h.y) < 1.4) this.hurt(h.damage, h);
         }
       }
     }
@@ -1251,8 +1267,11 @@ export class AetherfallGame {
     this.syncPlatforms();
     this.move(dt);
     this.powerups(dt);
-    advanceFoes(this, dt);
-    this.projectiles(dt);
+    // Slow threats only. Controls, i-frames and the run clock stay in real time.
+    const hostileDt = dt * (1 - .72 * Math.min(1, this.perfectTime / .16));
+    this.hostileTime += hostileDt;
+    advanceFoes(this, hostileDt);
+    this.projectiles(dt, hostileDt);
     for (const timer of [
       'airborneHold','overload','haste','guide',
       'attackTime',
@@ -1265,6 +1284,7 @@ export class AetherfallGame {
       'evadeTimer',
       'invulnerable',
       'hurtFlash',
+      'perfectTime',
       'comboTimer',
     ] as const) {
       this[timer] = stepDown(this[timer], dt);

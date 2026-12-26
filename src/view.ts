@@ -2,7 +2,7 @@ import * as T from 'three';
 import { combatEffects } from './environment';
 import { waveWidth } from './opponents';
 import { Bloom } from './lighting';
-import { construct, gltfController, loadGLB, readModelManifest, warden, type ModelController, type ModelRole } from './models';
+import { construct, gltfController, ModelAssets, warden, type ModelController, type ModelRole } from './models';
 import { bright, disposeScene, flat, group, part, place } from './geometry';
 import { landscape } from './scenery';
 import { clamp, contains, dist, floorBelow } from './levels';
@@ -55,9 +55,12 @@ export class View {
   private scenery?: ReturnType<typeof landscape>;
   private hero?: ModelController;
   private readonly foes = new Map<string, ModelController>();
-  private readonly glbAssets = new Map<ModelRole, import('three/addons/loaders/GLTFLoader.js').GLTF>();
+  private models?: ModelAssets;
+  private lastTime = 0;
+  private lastHostileTime = 0;
   private readonly glbControllers = new Map<string, ModelController>();
-  private modelGeneration = 0;
+  get heroDying() { return !!this.glbControllers.get('warden')?.dying; }
+  get deathPlaying() { return [...this.glbControllers.values()].some(c => c.dying); }
   private effects?: ReturnType<typeof combatEffects>;
   private readonly bolts: ReturnType<typeof boltModel>[] = [];
   private readonly hazards: ReturnType<typeof hazardModel>[] = [];
@@ -80,10 +83,10 @@ export class View {
     this.resize();
   }
   clear() {
-    this.modelGeneration++;
     for (const controller of this.glbControllers.values()) controller.dispose();
     this.glbControllers.clear();
-    this.glbAssets.clear();
+    this.models?.dispose();
+    this.models = undefined;
     this.scene.environment = null;
     this.environment?.dispose();
     this.environment = undefined;
@@ -102,23 +105,14 @@ export class View {
     this.snap = true;
     this.cursor = this.shake = 0;
   }
-  private async loadOptionalModels(generation: number) {
-    const manifest = await readModelManifest();
-    await Promise.all((Object.entries(manifest) as [ModelRole, string][]).map(async ([role, url]) => {
-      try {
-        const gltf = await loadGLB(url);
-        if (generation !== this.modelGeneration) return;
-        this.glbAssets.set(role, gltf);
-        if (role === 'warden' && this.hero) {
-          this.hero.root.visible = false;
-          this.glbControllers.set('warden', gltfController(this.scene, gltf, role));
-          this.scene.getObjectByName('weapon-trail-mesh')?.traverse(object => { object.visible = false; });
-        }
-      } catch {
-        // Missing, malformed or partially downloaded GLBs simply keep the
-        // procedural rig. The optional directory is never a boot dependency.
-      }
-    }));
+  private model(role: ModelRole, key: string) {
+    const current = this.glbControllers.get(key);
+    if (current) return current;
+    const asset = this.models?.get(role);
+    if (!asset) return;
+    const controller = gltfController(this.scene, asset, role, true);
+    this.glbControllers.set(key, controller);
+    return controller;
   }
   load(g: AetherfallGame) {
     this.clear();
@@ -144,7 +138,10 @@ export class View {
       this.ghosts.push(ghost);
     }
     this.quality(g.save.settings.quality);
-    void this.loadOptionalModels(this.modelGeneration);
+    this.lastTime = g.elapsed;
+    this.lastHostileTime = g.hostileTime;
+    this.models = new ModelAssets();
+    this.models.get('warden');
   }
   quality(mode: Quality) {
     const changeShadows=this.renderer.shadowMap.enabled !== (mode !== 'low');
@@ -198,14 +195,14 @@ export class View {
   project = (p: Point, height: number) => this.projected.set(p.x, p.y + height, p.z).project(this.camera);
   effect({ effect, at, value }: Event) {
     this.effects?.event({effect,at,value});
-    if (!this.sparks || effect==='warning') return;
+    if (!this.sparks || effect==='warning' || effect==='roar') return;
     if (effect === 'return') {
       this.snap = true;
       return;
     }
     if (effect === 'hurt' || effect === 'smash' || effect === 'phase') this.shake = 0.19;
-    if (effect === 'hit') this.shake = 0.083;
-    const blast = effect === 'kill' || effect === 'break' || effect === 'phase';
+    if (effect === 'hit') this.shake = Math.max(this.shake, .083);
+    const blast = effect === 'armorBreak' || effect === 'kill' || effect === 'break' || effect === 'phase';
     const color = new T.Color(
       effect === 'fire'||effect === 'hurt' || value === -1 ? 0xff512c : blast || effect === 'pickup' ? 0xffce64 : 0x7ffaff,
     );
@@ -231,7 +228,7 @@ export class View {
     }
   }
   private cameraRig(g: AetherfallGame, dt: number) {
-    const p = g.player;
+    const p = this.heroDying && g.lastDeath ? g.lastDeath : g.player;
     const factor = this.snap ? 1 : 1 - Math.exp(-dt * 19);
     this.focus.lerp(this.direction.set(p.x, p.y + 1.19, p.z), factor);
     this.snap = false;
@@ -263,18 +260,24 @@ export class View {
     this.camera.lookAt(this.focus);
   }
   render(g: AetherfallGame, dt: number) {
-    this.cameraRig(g, dt);
-    this.scenery!.animate(this.camera);
+    const heroDt = Math.max(0, g.elapsed - this.lastTime);
+    const foeDt = Math.max(0, g.hostileTime - this.lastHostileTime);
+    this.lastTime = g.elapsed;
+    this.lastHostileTime = g.hostileTime;
     const p = g.player;
     const ground = g.ground ?? floorBelow(g.world.floors, p);
     const plate = g.world.nodes.find(n => n.kind === 'plate' && n.y === ground?.y && dist(n,p) < 1.45);
     const support = plate ? (plate.hp ? 0.22 : 0.143) * clamp((1.45-dist(plate,p))/0.32, 0, 1) : 0;
     const heroSupport = ground ? Math.max(0, ground.y + support - p.y) : 0;
-    this.hero!(g, heroSupport, dt);
-    const glbHero = this.glbControllers.get('warden');
-    if (glbHero) glbHero(g, heroSupport, dt);
+    const glbHero = this.model('warden', 'warden');
+    const wasDying = this.heroDying;
+    glbHero?.(g, heroSupport, wasDying || g.failed ? dt : heroDt);
+    if (wasDying && !this.heroDying) this.snap = true;
+    this.hero!(g, heroSupport, heroDt, glbHero);
+    this.cameraRig(g, dt);
+    this.scenery!.animate(this.camera);
     if (this.light) this.light.intensity *= Math.exp(-dt * 10);
-    this.groundShadow!.visible = !!ground;
+    this.groundShadow!.visible = !!ground && !this.heroDying;
     if (ground) this.groundShadow!.position.set(p.x, ground.y + support + 0.033, p.z);
     this.ghosts.forEach((obj, i) => {
       obj.visible = g.dashTimer > 0;
@@ -282,31 +285,31 @@ export class View {
         obj.position.set(p.x - g.velocity.x * 0.022 * (i + 1), p.y, p.z - g.velocity.z * 0.022 * (i + 1));
     });
     this.effects!.update(g,dt);
-    // Reuse models by role across unbounded waves, including hidden/dead slots.
-    const counts=new Map<string,number>();
-    const used=new Set<string>();
-    for(const e of g.enemies) {
-      if(e.dead||g.dormant(e))continue;
-      const roleKey=e.guardian?'guard':e.bossType??e.kind;
-      const n=counts.get(roleKey)??0, key=roleKey+n;
-      counts.set(roleKey,n+1);
+    // Stable roster slots keep a death clip on its own actor. Reuse slots
+    // on later waves, never resurrect a dead checkpoint entry on first load.
+    const counts = new Map<string, number>();
+    const used = new Set<string>();
+    for (const e of g.enemies) {
+      const role = e.kind === 'boss' ? e.bossType ?? 'ash' : undefined;
+      const slot = e.guardian ? 'guard' : role ?? e.kind;
+      const n = counts.get(slot) ?? 0, key = slot + n;
+      counts.set(slot, n + 1);
+      if (g.dormant(e) || (e.dead && !this.glbControllers.has(key))) continue;
       used.add(key);
-      if(!this.foes.has(key))this.foes.set(key,construct(this.scene,e));
-      const fallback = this.foes.get(key)!;
-      fallback(g,e,dt);
-      const enemyRole = (e.bossType ?? (e.kind === 'boss' ? 'ash' : undefined)) as ModelRole | undefined;
-      const asset = enemyRole ? this.glbAssets.get(enemyRole) : undefined;
-      if (asset) {
-        let glb = this.glbControllers.get(key);
-        if (!glb) {
-          glb = gltfController(this.scene, asset, enemyRole!, true);
-          this.glbControllers.set(key, glb);
-        }
-        fallback.root.visible = false;
-        glb(g,e,dt);
+      if (!this.foes.has(key)) this.foes.set(key, construct(this.scene, e));
+      const model = role ? this.model(role, key) : undefined;
+      model?.(g, e, e.dead ? dt : foeDt);
+      this.foes.get(key)!(g, e, foeDt, model);
+    }
+    for (const [key, fallback] of this.foes) {
+      if (used.has(key)) continue;
+      fallback(g);
+      const model = this.glbControllers.get(key);
+      if (model) {
+        model.root.visible = false;
+        model.dying = false;
       }
     }
-    for(const [key,update] of this.foes)if(!used.has(key))update(g);
     while (this.bolts.length < g.bolts.length) this.bolts.push(boltModel(this.scene));
     this.bolts.forEach(({ obj, light, tail }, i) => {
       const b = g.bolts[i];

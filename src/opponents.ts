@@ -29,6 +29,8 @@ export function createEnemy(f: Foe, id: number, scale: number): Enemy {
   const hp = Math.round((f.guardian ? 162 : health[f.kind]) * scale);
   return {
     ...f,
+    // Older campaign layouts omit the type for the original archon.
+    bossType: f.kind === 'boss' ? f.bossType ?? 'ash' : undefined,
     id,
     home: { ...f },
     facing: Math.PI,
@@ -146,12 +148,11 @@ export function advanceFoes(g: AetherfallGame, dt: number) {
   const p = g.player;
   for (const e of g.enemies) {
     if (e.dead || g.dormant(e)) continue;
-    if (Math.hypot(e.knockback.x, e.knockback.z) > .01) {
-      e.x += e.knockback.x * dt;
-      e.z += e.knockback.z * dt;
-      e.knockback.x *= Math.exp(-dt * 11);
-      e.knockback.z *= Math.exp(-dt * 11);
-    }
+    const decay = Math.exp(-dt * 11);
+    e.x += e.knockback.x * (1 - decay) / 11;
+    e.z += e.knockback.z * (1 - decay) / 11;
+    e.knockback.x *= decay;
+    e.knockback.z *= decay;
     for (const key of ['cooldown', 'flash', 'stun', 'transition','broken','revealed'] as const)
       e[key] = Math.max(0, e[key] - dt);
     if (e.stun || e.transition) continue;

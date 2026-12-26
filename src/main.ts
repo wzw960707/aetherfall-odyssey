@@ -189,10 +189,10 @@ async function launch(index: number, mode: Mode = 'story', restore = false) {
   }
 }
 function tick(now: number) {
-  if (!game || !view || !active()) return;
+  if (!game || !view || (!active() && !(game.finished && view.deathPlaying && !game.paused))) return;
   const dt = clamp((now - last) / 1000, 0, 0.25);
   last = now;
-  game.advance(dt);
+  if (!view.heroDying) game.advance(dt);
   for (const event of game.events) {
     if (event.effect === 'return') clearTouch();
     audio.play(event.effect, event.value);
@@ -210,7 +210,7 @@ function tick(now: number) {
     nextHud = now + 40;
   }
   if (game.dirty) persist();
-  if (game.finished) {
+  if (game.finished && !view.deathPlaying) {
     openPanel('result');
     return;
   }

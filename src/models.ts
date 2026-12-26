@@ -1,131 +1,248 @@
 import * as T from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
-import { bright, flat, fuse, group, lathe, part, place, plume, relief, tube } from './geometry';
+import { bright, disposeScene, flat, fuse, group, lathe, part, place, plume, relief, tube } from './geometry';
 import { gem, radiance, softSpot, surface } from './materials';
 import type { AetherfallGame } from './game';
 import { contains } from './levels';
-import {mirrors, waveRange, type Enemy} from './opponents';
+import { mirrors, waveRange, type Enemy } from './opponents';
+import { bladeStyle, hitFlash, recoil, weaponTrail, type WeaponSockets } from './modelEffects';
 
-/** Animation names shared by shipped GLBs and the procedural fallback. */
 export const MODEL_ANIMATION_NAMES = [
   'Idle', 'Run', 'Jump', 'Glide', 'Attack1', 'Attack2', 'Attack3', 'Heavy', 'Dash', 'Hit', 'Death',
 ] as const;
 export type ModelAnimationName = typeof MODEL_ANIMATION_NAMES[number];
-export type ModelRole = 'warden' | 'ash' | 'phantom' | 'colossus';
+const roles = ['warden', 'ash', 'phantom', 'colossus'] as const;
+export type ModelRole = typeof roles[number];
 export type ModelManifest = Partial<Record<ModelRole, string>>;
 
-/** A model controller has the same call shape as the procedural generators. */
 export interface ModelController {
-  (game: AetherfallGame, target?: Enemy | number, dt?: number): void;
+  (game: AetherfallGame, target?: Enemy | number, dt?: number, replacement?: ModelController): void;
   root: T.Object3D;
   mixer?: T.AnimationMixer;
+  weapon?: WeaponSockets;
+  dying?: boolean;
   dispose(): void;
 }
 
-/** Read an optional manifest. An empty manifest is a valid installation. */
-export async function readModelManifest(): Promise<ModelManifest> {
+export function modelPaths(value: unknown, base: URL, files: string[] = []): ModelManifest {
+  const manifest: ModelManifest = {};
+  for (const role of roles) {
+    const entry = value && typeof value === 'object' ? (value as Record<string, unknown>)[role] : undefined;
+    const conventional = [role + '.glb', role + '.gltf'].find(name => files.includes(name));
+    const path = typeof entry === 'string' ? entry : conventional;
+    if (!path) continue;
+    try {
+      const url = new URL(path.replace(/^\/?models\//, ''), base);
+      if (url.href.startsWith(base.href) && /\.gl(b|tf)$/i.test(url.pathname)) manifest[role] = url.href;
+    } catch { /* ignore a malformed optional path */ }
+  }
+  return manifest;
+}
+
+export async function readModelManifest(signal?: AbortSignal): Promise<ModelManifest> {
+  const base = new URL('models/', document.baseURI);
+  let value: unknown;
   try {
-    const response = await fetch('/models/manifest.json', { cache: 'no-store' });
-    if (!response.ok) return {};
-    const value: unknown = await response.json();
-    if (!value || typeof value !== 'object') return {};
-    const manifest: ModelManifest = {};
-    for (const role of ['warden', 'ash', 'phantom', 'colossus'] as const) {
-      const path = (value as Record<string, unknown>)[role];
-      if (typeof path === 'string' && /\.glb(?:\?|$)/i.test(path)) manifest[role] = path;
-    }
-    return manifest;
-  } catch {
-    // A packaged game may omit the optional directory entirely.
-    return {};
-  }
+    const response = await fetch(new URL('manifest.json', base), { cache: 'no-store', signal });
+    if (response.ok) value = await response.json();
+  } catch { /* An absent manifest still permits conventional filenames. */ }
+  return modelPaths(value, base, import.meta.env.MODEL_FILES);
 }
 
-export function loadGLB(url: string): Promise<import('three/addons/loaders/GLTFLoader.js').GLTF> {
-  const loader = new GLTFLoader();
-  return new Promise((resolve, reject) => loader.load(url, resolve, undefined, () => reject(new Error('glb-load-failed'))));
-}
-
-function prepareGLTF(root: T.Object3D) {
-  root.traverse(object => {
-    if (!(object instanceof T.Mesh)) return;
-    object.castShadow = object.receiveShadow = true;
-    const materials = Array.isArray(object.material) ? object.material : [object.material];
-    for (const material of materials) {
-      if (material instanceof T.MeshStandardMaterial || material instanceof T.MeshPhysicalMaterial) {
-        material.envMapIntensity = Math.max(material.envMapIntensity || 0, 1.15);
-      }
-    }
+export async function loadGLB(url: string, signal?: AbortSignal): Promise<GLTF> {
+  const response = await fetch(url, { signal });
+  if (!response.ok) throw new Error('Model HTTP ' + response.status);
+  const path = T.LoaderUtils.extractUrlBase(response.url || url);
+  const gltf = await new GLTFLoader().parseAsync(await response.arrayBuffer(), path);
+  let usable = false;
+  gltf.scene?.traverseVisible(o => {
+    if (o instanceof T.Mesh && o.geometry.getAttribute('position')?.count >= 3) usable = true;
   });
-}
-
-function animationName(game: AetherfallGame, enemy?: Enemy): ModelAnimationName {
-  if (enemy?.dead) return 'Death';
-  if (enemy) {
-    if (enemy.flash > 0) return 'Hit';
-    if (enemy.action?.kind === 'lunge') return 'Dash';
-    if (enemy.action) return enemy.action.kind === 'slam' || enemy.action.kind === 'quake' ? 'Heavy' : 'Attack1';
-    return 'Idle';
+  if (!usable || signal?.aborted) {
+    disposeGLTF(gltf);
+    throw new Error('Empty or cancelled model');
   }
-  if (game.hurtFlash > 0) return 'Hit';
-  if (game.dashTimer > 0) return 'Dash';
-  if (game.gliding) return 'Glide';
-  if (!game.ground) return 'Jump';
-  if (game.attackTime > 0) return game.charge ? 'Heavy' : `Attack${Math.max(1, Math.min(3, game.chain))}` as ModelAnimationName;
-  return Math.hypot(game.velocity.x, game.velocity.z) > 1.1 ? 'Run' : 'Idle';
+  return gltf;
 }
 
-/** Build a controller around a GLB and cross-fade its named clips safely. */
-export function gltfController(
-  scene: T.Object3D,
-  gltf: import('three/addons/loaders/GLTFLoader.js').GLTF,
-  role: ModelRole,
-  clone = false,
-): ModelController {
-  const root = clone ? cloneSkeleton(gltf.scene) : gltf.scene;
-  root.name = `gltf-${role}`;
-  prepareGLTF(root);
-  const mixer = new T.AnimationMixer(root);
+function disposeGLTF(gltf: GLTF) {
+  const scenes = new T.Group();
+  for (const scene of gltf.scenes) scenes.add(scene);
+  disposeScene(scenes);
+}
+
+// The library owns source geometry, maps and the original skeletons. A
+// controller owns only its mixer, cloned skeletons and mutable materials.
+export class ModelAssets {
+  private readonly abort = new AbortController();
+  private readonly manifest = readModelManifest(this.abort.signal);
+  private readonly requests = new Map<string, Promise<GLTF | undefined>>();
+  private readonly requested = new Set<ModelRole>();
+  private readonly loaded = new Map<ModelRole, GLTF>();
+
+  get(role: ModelRole) {
+    if (!this.requested.has(role)) {
+      this.requested.add(role);
+      void this.request(role);
+    }
+    return this.loaded.get(role);
+  }
+
+  private async request(role: ModelRole) {
+    const url = (await this.manifest)[role];
+    const { signal } = this.abort;
+    if (!url || signal.aborted) return;
+    if (!this.requests.has(url)) {
+      this.requests.set(url, loadGLB(url, signal).catch(() => undefined));
+    }
+    const asset = await this.requests.get(url);
+    if (asset && !signal.aborted) this.loaded.set(role, asset);
+  }
+
+  dispose() {
+    this.abort.abort();
+    for (const request of this.requests.values()) void request.then(asset => {
+      if (asset) disposeGLTF(asset);
+    });
+    this.requests.clear();
+    this.loaded.clear();
+  }
+}
+
+function animationName(g: AetherfallGame, enemy?: Enemy): ModelAnimationName {
+  if (enemy) {
+    if (enemy.dead) return 'Death';
+    if (enemy.flash > 0) return 'Hit';
+    const kind = enemy.action?.kind;
+    if (kind === 'lunge') return 'Dash';
+    if (kind === 'slam' || kind === 'quake') return 'Heavy';
+    if (kind === 'fan' || kind === 'prism') return 'Attack2';
+    if (kind === 'meteor') return 'Attack3';
+    if (kind) return 'Attack1';
+    return enemy.alert && !enemy.stun && !enemy.transition ? 'Run' : 'Idle';
+  }
+  if (g.failed || g.health <= 0) return 'Death';
+  if (g.hurtFlash > 0) return 'Hit';
+  if (g.dashTimer > 0) return 'Dash';
+  if (g.attackTime > 0) return g.heavyAttack ? 'Heavy' : g.chain === 3 ? 'Attack3' : g.chain === 2 ? 'Attack2' : 'Attack1';
+  if (g.gliding) return 'Glide';
+  if (!g.ground) return 'Jump';
+  return Math.hypot(g.velocity.x, g.velocity.z) > 1.1 ? 'Run' : 'Idle';
+}
+
+export function gltfController(scene: T.Object3D, gltf: GLTF, role: ModelRole, clone = false): ModelController {
+  const model = clone ? cloneSkeleton(gltf.scene) : gltf.scene;
+  const materials = new Map<T.Material, T.Material>();
+  const reflective: T.MeshStandardMaterial[] = [];
+  const skeletons = new Set<T.Skeleton>();
+  const prepare = (source: T.Material) => {
+    if (materials.has(source)) return materials.get(source)!;
+    const material = clone ? source.clone() : source;
+    materials.set(source, material);
+    if (material instanceof T.MeshStandardMaterial) {
+      material.envMapIntensity = Math.max(material.envMapIntensity, 1.15);
+      if (!material.envMap) reflective.push(material);
+    }
+    return material;
+  };
+  model.traverse(o => {
+    if (!(o instanceof T.Mesh)) return;
+    o.castShadow = o.receiveShadow = true;
+    o.material = Array.isArray(o.material) ? o.material.map(prepare) : prepare(o.material);
+    if (o instanceof T.SkinnedMesh) skeletons.add(o.skeleton);
+  });
+  const root = group(scene);
+  root.name = 'gltf-' + role;
+  root.rotation.order = 'YXZ';
+  root.add(model);
+  const flash = hitFlash(model);
+  const mixer = new T.AnimationMixer(model);
   const actions = new Map<string, T.AnimationAction>();
   for (const clip of gltf.animations) {
+    if (clip.duration <= 0 || !clip.tracks.length) continue;
     const action = mixer.clipAction(clip);
-    action.enabled = true;
+    if (!['Idle', 'Run', 'Glide'].includes(clip.name)) {
+      action.setLoop(T.LoopOnce, 1);
+      action.clampWhenFinished = true;
+    }
     actions.set(clip.name, action);
   }
-  let current = '';
-  const update = ((game: AetherfallGame, target?: Enemy | number, dt = 0) => {
+  let current: T.AnimationAction | undefined;
+  let previousEnemy: Enemy | undefined;
+  let lastDeath: AetherfallGame['lastDeath'];
+  let dyingFor = 0;
+  const update = ((g: AetherfallGame, target?: Enemy | number, dt = 0) => {
     const enemy = typeof target === 'object' ? target : undefined;
-    if (enemy) {
-      root.visible = !enemy.dead && !game.dormant(enemy);
-      if (!root.visible) return;
-      place(root, enemy);
-      root.rotation.y = -enemy.facing;
-    } else {
-      root.visible = true;
-      place(root, game.player, typeof target === 'number' ? target : 0);
-      root.rotation.y = -game.facing;
+    if (enemy !== previousEnemy) {
+      mixer.stopAllAction();
+      current = undefined;
+      previousEnemy = enemy;
+      dyingFor = 0;
     }
-    const name = animationName(game, enemy);
-    if (name !== current) {
-      actions.get(current)?.fadeOut(.11);
-      const next = actions.get(name);
-      if (next) next.reset().fadeIn(.11).play();
-      current = name;
+    if (!enemy && lastDeath !== g.lastDeath) {
+      lastDeath = g.lastDeath;
+      if (actions.has('Death')) update.dying = true;
     }
-    mixer.update(Math.max(0, dt));
+    const name = !enemy && update.dying ? 'Death' : animationName(g, enemy);
+    const death = name === 'Death';
+    const next = actions.get(name) ?? (name.startsWith('Attack') ? actions.get('Attack1') : undefined) ?? actions.get('Idle');
+    root.visible = !(enemy && g.dormant(enemy)) && !(death && (!actions.has('Death') || dyingFor >= 1));
+    if (!root.visible) {
+      update.dying = false;
+      return;
+    }
+    const pose = enemy ?? (death && lastDeath ? lastDeath : g.player);
+    const facing = enemy?.facing ?? (death ? lastDeath?.facing : undefined) ?? g.facing;
+    place(root, pose, !death && typeof target === 'number' ? target : 0);
+    root.rotation.set(0, -facing, 0);
+    const remaining = death ? 0 : enemy?.flash ?? g.hurtFlash, duration = enemy ? .13 : .3;
+    recoil(root, facing, enemy?.knockback ?? g.knockback, remaining, duration);
+    flash(remaining, duration);
+    // In r170, scene.environment alone overrides per-material intensity.
+    const environment = scene instanceof T.Scene ? scene.environment : null;
+    for (const material of reflective) {
+      if (material.envMap === environment) continue;
+      material.envMap = environment;
+      material.needsUpdate = true;
+    }
+    if (current !== next) {
+      const fade = name === 'Hit' || name === 'Dash' ? .035 : .075;
+      current?.fadeOut(fade);
+      if (next) {
+        next.reset();
+        if (current) next.fadeIn(fade);
+        const span = death ? Math.min(1.1, next.getClip().duration)
+          : name === 'Hit' ? duration : enemy?.action?.duration
+          ?? (name === 'Dash' ? .16 : name === 'Heavy' || name.startsWith('Attack') ? g.attackDuration : 0);
+        if (span && next.loop === T.LoopOnce) next.setDuration(span);
+        next.play();
+      }
+      current = next;
+    }
+    const delta = Math.max(0, dt);
+    mixer.update(delta);
+    dyingFor = death ? dyingFor + delta * next!.timeScale / next!.getClip().duration : 0;
+    update.dying = death && dyingFor < 1;
   }) as ModelController;
+  const grip = model.getObjectByName('WeaponGrip'), tip = model.getObjectByName('WeaponTip');
+  if (grip && tip) update.weapon = { grip, tip };
   update.root = root;
   update.mixer = mixer;
   update.dispose = () => {
     mixer.stopAllAction();
+    mixer.uncacheRoot(model);
     root.removeFromParent();
+    reflective.forEach(material => material.envMap = null);
+    if (clone) {
+      skeletons.forEach(s => s.dispose());
+      materials.forEach(m => m.dispose());
+    } else disposeGLTF(gltf);
   };
-  scene.add(root);
   return update;
 }
 
-function controller(update: (game: AetherfallGame, target?: Enemy | number, dt?: number) => void, root: T.Object3D): ModelController {
+function controller(update: (game: AetherfallGame, target?: Enemy | number, dt?: number, replacement?: ModelController) => void, root: T.Object3D): ModelController {
   const result = update as ModelController;
   result.root = root;
   result.dispose = () => {};
@@ -216,6 +333,8 @@ function trailMaterial(){
 
 export function warden(scene:T.Object3D){
   const root=group(scene),body=group(root,0,1,0);
+  root.name='warden';
+  body.name='warden-armor';
   const steel=surface('metal',0x547ba1),dark=surface('metal',0x26354f),gold=surface('gold',0xffe7bd);
   const lining=surface('cloth',0x1b263f),leather=surface('cloth',0x4d2930);
   const hair=surface('cloth',0xfff8e5),shadowHair=surface('cloth',0xc1c8d3);
@@ -249,7 +368,9 @@ export function warden(scene:T.Object3D){
   }
   fuse(suit);
   const cape=mantle(body,false), scarf=mantle(body,true);
-  const head=group(body,0,.82,-.018);
+  const head=group(body,0,.792,-.018);
+  head.name='helm';
+  head.scale.set(.81,.78,.81);
   part(head,'orb',dark,0,.004,-.029,.188,.22,.193);
   part(head,'orb',steel,0,.072,.024,.198,.193,.198);
   part(head,'orb',shadowHair,0,.126,.044,.211,.172,.205);
@@ -307,6 +428,10 @@ export function warden(scene:T.Object3D){
     part(elbow,'orb',lining,0,-.323,0,.098,.12,.106);
     for(let j=0;j<3;j++)part(elbow,'orb',dark,s*.034,-.28-j*.039,-.044,.066,.031,.089);
     fuse(elbow);
+    hip.name='hip';
+    knee.name='knee';
+    shoulder.name='pauldron';
+    elbow.name='gauntlet';
     return {s,hip,knee,shoulder,elbow};
   });
 
@@ -317,60 +442,78 @@ export function warden(scene:T.Object3D){
   const guard=relief([[-.246,-.102],[-.161,-.169],[0,-.141],[.161,-.169],[.246,-.102],[.189,-.231],[.056,-.215],[0,-.286],[-.056,-.215],[-.189,-.231]],.056);
   part(sword,guard,gold);
   part(sword,'jewel',cyan,0,-.187,.034,.044,.083,.047);
-  const blade=relief([[-.059,-.232],[.059,-.232],[.067,-.439],[.044,-1.14],[0,-1.38],[-.044,-1.14],[-.067,-.439]],.02,.009);
-  part(sword,blade,cyan);
-  for(const side of [-1,1]){
-    part(sword,tube([[side*.053,-.252,.026],[side*.046,-.67,.025],[side*.03,-1.13,.024],[0,-1.37,.01]],.009),white);
-    part(sword,'jewel',steel,side*.055,-.331,.007,.033,.171,.036);
-  }
-  part(sword,'jewel',white,0,-.734,.023,.017,.46,.012);
   fuse(sword);
-  // The trail is a real ribbon mesh fed by historical grip/tip world frames.
-  // It remains independent of the sword hierarchy so old frames are not
-  // transformed a second time when the arm pivots.
-  const trailSegments = 14;
-  const trailPositions = new Float32Array((trailSegments + 1) * 2 * 3);
-  const trailUvs = new Float32Array((trailSegments + 1) * 2 * 2);
-  for (let i = 0; i <= trailSegments; i++) {
-    const u = i / trailSegments;
-    trailUvs[(i * 2) * 2] = u;
-    trailUvs[(i * 2) * 2 + 1] = 0;
-    trailUvs[(i * 2 + 1) * 2] = u;
-    trailUvs[(i * 2 + 1) * 2 + 1] = 1;
+  const energy = radiance(0x67f7ff, 3.4);
+  const blade = group(sword, 0, -.232, 0);
+  blade.name = 'light-blade';
+  part(blade, relief([[-.059,0],[.059,0],[.067,-.207],[.044,-.908],[0,-1.148],[-.044,-.908],[-.067,-.207]],.02,.009), energy);
+  for (const side of [-1, 1]) {
+    part(blade, tube([[side*.053,-.02,.026],[side*.046,-.438,.025],[side*.03,-.898,.024],[0,-1.138,.01]],.009), white);
+    part(blade,'jewel',steel,side*.055,-.099,.007,.033,.171,.036);
   }
-  const trailGeometry = new T.BufferGeometry();
-  trailGeometry.setAttribute('position', new T.BufferAttribute(trailPositions, 3));
-  trailGeometry.setAttribute('uv', new T.BufferAttribute(trailUvs, 2));
-  const weaponMaterial = new T.MeshBasicMaterial({
-    color: 0x67f7ff, transparent: true, opacity: 0, depthWrite: false,
-    side: T.DoubleSide, blending: T.AdditiveBlending,
+  part(blade,'jewel',white,0,-.502,.023,.017,.46,.012);
+  fuse(blade);
+  const fins = [-1,1].map(side => {
+    const fin = part(blade,relief([[0,0],[side*.092,-.15],[side*.042,-.51],[0,-.69]],.016,.004),energy,side*.04,-.12,0);
+    fin.name='blade-fin';
+    return fin;
   });
-  const trail = new T.Mesh(trailGeometry, weaponMaterial);
-  trail.name = 'weapon-trail-mesh';
-  trail.frustumCulled = false;
-  scene.add(trail);
-  const trailHistory = Array.from({ length: trailSegments + 1 }, () => ({
-    grip: new T.Vector3(), tip: new T.Vector3(),
-  }));
-  const trailGrip = new T.Vector3(), trailTip = new T.Vector3(), trailLocal = new T.Vector3();
+  const tip = group(blade,0,-1.148,0);
+  tip.name='WeaponTip';
+  sword.name='WeaponGrip';
+  const sockets = { grip: sword, tip };
+  const trail = weaponTrail(scene);
+  const aim = new T.Vector3(), resting = new T.Vector3(), wrist = new T.Vector3();
+  const down = new T.Vector3(0,-1,0), orientation = new T.Quaternion(), actor = new T.Quaternion();
+  const flash = hitFlash(suit);
   const shield=part(root,'orb',bright(0x73eeff,.16),0,1,0,.86,1.14,.86);
   const arc=new T.RingGeometry(.67,1,60,2,-1.5,Math.PI*1.23);
   const uv=arc.getAttribute('uv');
   for(let i=0;i<uv.count;i++)uv.setXY(i,(i%61)/60,Math.floor(i/61)/2);
   const slash=flat(root,arc,trailMaterial(),0,1,0,2.65);
+  const feather = radiance(0x45dcff, 2.7, .52), spine = radiance(0xcfffff, 3.6, .87);
   const wings=[-1,1].map(s=>{
     const wing=group(body,.23*s,.44,.14);
-    for(let j=0;j<6;j++)part(wing,plume([[0,0,0],[s*.68,.18,.18*j],[s*(2.21-j*.216),.39-.081*j,.36+j*.23]],.112,.076,[0,0,1]),j===0?white:cyan);
-    fuse(wing);return wing;
+    wing.name='ether-wing';
+    for(let j=0;j<6;j++){
+      const x=s*(2.21-j*.216), y=.39-.081*j, z=.36+j*.23;
+      const vane = part(wing,plume([[0,0,0],[s*.68,.18,.18*j],[x,y,z]],.15,.055,[0,0,1]),feather);
+      vane.name='ether-feather';
+      part(wing,tube([[0,0,0],[s*.68,.2,.18*j],[x,y,z]],j===0?.022:.01),spine);
+    }
+    return wing;
   });
-  const update = (g:AetherfallGame,target?:Enemy|number,dt=0)=>{
+  let spread=0;
+  const update = (g:AetherfallGame,target?:Enemy|number,dt=0,replacement?:ModelController)=>{
     const support = typeof target === 'number' ? target : 0;
     place(root,g.player,support);root.rotation.y=-g.facing;
+    body.visible = !replacement;
+    shield.visible=(g.invulnerable>0||g.shield)&&!replacement?.dying;
+    shield.material.color.setHex(g.shield?0xffcb44:0x73eeff);
+    const attack=g.attackTime/(g.attackDuration||1), progress=1-attack;
+    const swing=Math.sin(progress*Math.PI), side=g.chain===2?-1:1;
+    const style=bladeStyle(g);
+    slash.visible=attack>0 && !!replacement && !replacement.weapon && !replacement.dying;
+    slash.rotation.z=side*(attack-.5)*2.6;
+    slash.scale.setScalar(g.heavyAttack?3.7:2.65);
+    slash.material.uniforms.progress.value=attack;
+    if(replacement){
+      trail(g,replacement.dying?undefined:replacement.weapon);
+      return;
+    }
     const speed=Math.min(1,Math.hypot(g.velocity.x,g.velocity.z)/6.8),t=g.elapsed;
-    const wave=Math.sin(t*13),attack=g.attackTime/(g.attackDuration||1),swing=Math.sin(attack*Math.PI);
+    const wave=Math.sin(t*13);
+    const charge=g.charge/.9, heavy=g.heavyAttack;
+    const cut=T.MathUtils.smoothstep(progress,.04,.72);
+    const windup=heavy?(1-cut)*g.attackPower:charge;
+    const strength=attack?swing:0;
+    const leaning=heavy?.46:side*(cut-.31)*1.84;
     body.position.y=1+(g.ground?Math.abs(wave)*speed*.039:0)+Math.sin(t*3)*.009;
     body.rotation.x=g.dashTimer?-.65:g.gliding?-.55:-.169*speed;
-    body.rotation.y=swing*(g.chain===2?-1:1)*1.53+.095*(1-speed);
+    body.rotation.y=leaning*strength+.095*(1-speed)-windup*.32;
+    body.rotation.z=0;
+    recoil(body,g.facing,g.knockback,g.hurtFlash,.3);
+    flash(g.hurtFlash,.3);
     head.rotation.y=-body.rotation.y*.54;
     head.rotation.x=Math.sin(t*2.6)*.025;
     for(const l of limbs){
@@ -378,9 +521,9 @@ export function warden(scene:T.Object3D){
       l.hip.rotation.x=g.ground?step*.68+.08:l.s===1?.67:-.18;
       l.hip.rotation.z=l.s*.082;
       l.knee.rotation.x=g.ground?-.12-Math.max(0,step)*.76:-.67;
-      l.shoulder.rotation.x=-step*.62-.13+(l.s===1?(g.charge?2.45:swing*1.93):0);
-      l.shoulder.rotation.z=l.s*(g.gliding?1.46:.19+(l.s===1?swing*.8:0));
-      l.elbow.rotation.x=.31+speed*.35;
+      l.shoulder.rotation.x=-step*.57*(1-strength)-.13+(l.s===1?windup*2.14+strength*1.51:-strength*.52);
+      l.shoulder.rotation.z=l.s*(g.gliding&&!attack?1.46:.19+(l.s===1?strength*.34:strength*.48));
+      l.elbow.rotation.x=.31+speed*.35+windup*.48;
     }
     if(g.ground) {
       // Project the sole and curved toe onto the ground normal after posing
@@ -396,56 +539,59 @@ export function warden(scene:T.Object3D){
       }
       body.position.y+=lift;
     }
-    sword.rotation.set(-.82+swing*1.87,-.12,.76+attack*.39);
-    root.updateWorldMatrix(true, true);
-    sword.getWorldPosition(trailGrip);
-    trailLocal.set(0, -1.38, 0);
-    trailTip.copy(trailLocal);
-    sword.localToWorld(trailTip);
-    const activeTrail = attack > 0 || g.charge > 0 || g.dashTimer > 0;
-    if (activeTrail) {
-      trailHistory.unshift({ grip: trailGrip.clone(), tip: trailTip.clone() });
-      trailHistory.pop();
-    } else {
-      for (const frame of trailHistory) {
-        frame.grip.lerp(trailGrip, Math.min(1, dt * 18 + .12));
-        frame.tip.lerp(trailTip, Math.min(1, dt * 18 + .12));
+    blade.scale.set(style.breadth,style.length,1);
+    energy.color.setHex(style.color).multiplyScalar(3.4+windup*2);
+    white.color.setHex(0xc9ffff).multiplyScalar(4.5+windup*4);
+    fins.forEach((fin,i)=>{
+      fin.visible=!!windup || !!attack && (g.chain!==1 && (g.chain!==2 || i===0));
+      fin.rotation.z=(i?1:-1)*(.12+windup*.21);
+    });
+    // Aim in actor space so the arc is independent of gait and arm roll.
+    // The resting tip points behind the right boot, clear of the floor.
+    resting.set(.65,-.32,.72).normalize();
+    const arc=side*(1.42-2.94*cut);
+    aim.set(Math.sin(arc),side*(.32-.49*cut),-Math.cos(arc));
+    if(heavy || charge)aim.set(.18,.96-1.23*cut,-.26-.73*cut);
+    if(charge)aim.set(.35,.92,.22);
+    aim.normalize().lerp(resting,1-Math.min(1,windup+strength*1.55)).normalize();
+    sword.getWorldPosition(wrist);
+    if(g.ground){
+      const minY=T.MathUtils.clamp((root.position.y+.07-wrist.y)/(.232+1.148*style.length),-1,0);
+      if(aim.y<minY){
+        aim.y=0;
+        aim.setLength(Math.sqrt(1-minY*minY));
+        aim.y=minY;
       }
     }
-    const trailPos = trailGeometry.getAttribute('position') as T.BufferAttribute;
-    for (let i = 0; i <= trailSegments; i++) {
-      const frame = trailHistory[i];
-      trailPos.setXYZ(i * 2, frame.grip.x, frame.grip.y, frame.grip.z);
-      trailPos.setXYZ(i * 2 + 1, frame.tip.x, frame.tip.y, frame.tip.z);
-    }
-    trailPos.needsUpdate = true;
-    weaponMaterial.opacity = activeTrail ? Math.min(.86, .2 + attack * .82 + (g.charge ? .35 : 0)) : 0;
-    weaponMaterial.color.setHex(g.charge || g.chain === 3 ? 0xffbc58 : g.chain === 2 ? 0x9b7bff : 0x67f7ff);
-    trail.scale.setScalar(g.charge ? 1.16 : g.chain === 3 ? 1.08 : 1);
-    white.color.setHex(0xc9ffff).multiplyScalar(4.5+g.charge*5);
+    actor.setFromUnitVectors(down,aim);
+    root.getWorldQuaternion(orientation);
+    actor.premultiply(orientation);
+    sword.parent!.getWorldQuaternion(orientation);
+    sword.quaternion.copy(orientation.invert().multiply(actor));
+    trail(g,sockets);
     cape(t,speed);scarf(t,speed);
-    shield.visible=g.invulnerable>0||g.shield;
-    shield.material.color.setHex(g.shield?0xffcb44:0x73eeff);
-    wings.forEach(w=>w.visible=g.gliding);
-    slash.visible=attack>0;
-    slash.rotation.z=(g.chain===2?-1:1)*(attack-.5)*2.6;
-    slash.scale.setScalar(g.chain===0?3.7:2.65);
-    slash.material.uniforms.progress.value=attack;
+    spread=T.MathUtils.damp(spread,g.gliding?1:0,17,dt);
+    wings.forEach((w,i)=>{
+      w.visible=spread>.025;
+      w.scale.set(spread,spread,Math.sqrt(spread));
+      w.rotation.z=(i?1:-1)*((1-spread)*.94+.067*Math.sin(t*4.3));
+    });
   };
-  return controller(update, root);
+  const rig = controller(update, root);
+  rig.weapon = sockets;
+  return rig;
 }
 
 function constructGeneric(scene:T.Object3D,e:Enemy){
   const root=group(scene),body=group(root,0,1,0),shell=group(body);
-  const boss=e.kind==='boss',heavy=e.kind==='warden',ranged=e.kind==='sentinel';
-  const phantom=e.bossType==='phantom',giant=e.bossType==='colossus';
-  const hue=phantom?0x797aff:giant?0xff5914:e.guardian?0xffdb4a:boss?0xff590d:heavy?0xffb430:ranged?0xff308e:0xff482f;
-  const armor=surface('metal',phantom?0x384ca7:giant?0x57271b:boss?0x622736:0x493358),edge=surface(phantom?'metal':'gold',phantom?0x99ddff:giant?0xffb344:heavy||boss?0xffde99:0xe2b4cd);
+  const heavy=e.kind==='warden',ranged=e.kind==='sentinel';
+  const hue=e.guardian?0xffdb4a:heavy?0xffb430:ranged?0xff308e:0xff482f;
+  const armor=surface('metal',0x493358),edge=surface('gold',heavy?0xffde99:0xe2b4cd);
   const core=radiance(hue,4),iris=radiance(0xffefbf,4);
-  const mineral=boss&&!phantom?surface('lava',0x703328,hue,2.4):gem(hue,1.25);
-  const size=e.guardian?1.48:boss?1.85:heavy?1.23:ranged?.92:.81;
-  body.scale.set(size*(phantom?.78:giant?1.23:1),size*(phantom?1.08:giant?.93:1),size*(phantom?.75:giant?1.12:1));
-  body.name='construct-'+(e.bossType??e.kind);
+  const mineral=gem(hue,1.25);
+  const size=e.guardian?1.48:heavy?1.23:ranged?.92:.81;
+  body.scale.setScalar(size);
+  body.name='construct-'+e.kind;
   part(shell,lathe([[.01,-.77],[.245,-.45],[.414,-.31],[.471,.14],[.443,.37],[.219,.6],[0,.637]],12),armor);
   for(const y of [-.53,-.422,-.32]){
     const r=.28+(y+.53)*.56;
@@ -466,8 +612,8 @@ function constructGeneric(scene:T.Object3D,e:Enemy){
   fuse(rotor);
   const plate=relief([[-.224,.23],[0,.35],[.224,.23],[.202,-.122],[0,-.38],[-.202,-.122]],.137,.028);
   const fins=group(body);
-  for(let j=0;j<(boss?8:4);j++){
-    const a=j*Math.PI/(boss?4:2);
+  for(let j=0;j<4;j++){
+    const a=j*Math.PI/2;
     const fin=group(fins,.57*Math.sin(a),-.225,.57*Math.cos(a));
     fin.rotation.set(-.21,a,0,'YXZ');
     part(fin,plate,armor,0,0,0,.68);
@@ -480,7 +626,7 @@ function constructGeneric(scene:T.Object3D,e:Enemy){
     part(shell,tube([[s*.206,-.236,-.446],[s*.325,-.147,-.41],[s*.478,.035,-.218]],.022),edge);
     part(shell,'jewel',core,s*.113,.51,-.383,.102,.035,.031).rotation.z=s*.24;
     if(!ranged) {
-      part(shell,plume([[s*.217,.46,-.132],[s*.427,.77,-.133],[s*.495,boss?1.29:.99,.064]],.147,.12),boss?mineral:edge);
+      part(shell,plume([[s*.217,.46,-.132],[s*.427,.77,-.133],[s*.495,.99,.064]],.147,.12),edge);
     }
     const arm=group(body,s*.58,.194,0);
     part(arm,'orb',edge,0,.123,0,.256,.267,.295);
@@ -493,198 +639,54 @@ function constructGeneric(scene:T.Object3D,e:Enemy){
     for(let j=-1;j<=1;j++){
       part(arm,plume([[s*.09+j*.12,-.53,-.068],[s*.09+j*.126,-.727,-.164],[s*.07+j*.106,-.822,-.35]],.079,.061),heavy?edge:mineral);
     }
-    if(heavy||boss) {
+    if(heavy) {
       part(arm,plate,edge,-s*.079,-.238,-.38,1.27,1.56,1);
       part(arm,plate,armor,-s*.079,-.238,-.438,1.05,1.34,1);
       part(arm,'jewel',mineral,-s*.079,-.222,-.546,.17,.333,.077);
     } else if(ranged) {
       for(let j=0;j<3;j++)part(arm,'jewel',mineral,s*(.276+.093*j),.44-j*.22,.085,.106,.627-j*.066,.154).rotation.z=-s*(.46+j*.31);
     }
-    if(giant) {
-      arm.scale.set(1.12,1.16,1.14);
-      const hammer=group(arm,s*.19,-.76,-.29);
-      part(hammer,'bevel',armor,0,0,0,.78,.55,.68);
-      for(const side of [-1,1]) {
-        part(hammer,'bevel',edge,side*.35,0,0,.13,.62,.76);
-        part(hammer,'bevel',core,side*.22,0,0,.038,.56,.69);
-      }
-      part(hammer,'jewel',mineral,0,0,-.36,.17,.24,.075);
-    }
-    if(phantom)arm.scale.set(.7,.83,.8);
     fuse(arm);
     return arm;
   });
-  let halo:T.Group|undefined;
-  if(boss&&!giant){
-    halo=group(body,0,.33,.47);
-    part(halo,'ring',core,0,0,0,1.053);
-    part(halo,'ring',edge,0,0,0,1.123);
-    for(let j=0;j<16;j++){
-      const a=j*Math.PI/8;
-      const pin=group(halo,Math.sin(a)*1.12,Math.cos(a)*1.12,0);
-      pin.rotation.z=-a;
-      part(pin,'jewel',mineral,0,0,0,.123,j%2?.245:.462,.12);
-      part(pin,'jewel',edge,0,.014,-.096,.055,.182,.044);
-    }
-    fuse(halo);
-  }
-  const orbits=group(body,0,.23,.19);
-  if(phantom) {
-    const ice=radiance(0x53ebff,3.1),violet=gem(0x935aff,2.45);
-    for(const tilt of [-1,1]) {
-      part(orbits,'ring',tilt>0?ice:violet,0,0,0,1.36).rotation.x=tilt*1.08;
-      for(let j=0;j<4;j++){
-        const shard=part(shell,'jewel',j%2?ice:violet,tilt*(1.1+j*.25),.49-j*.24,.35,.13,.7,.108);
-        shard.rotation.z=-tilt*(1.1+j*.21);
-      }
-    }
-    part(shell,'jewel',ice,0,.03,-.66,.075,.17,.07);
-    for(const side of [-1,1]) for(let i=0;i<5;i++) {
-      const fin=part(shell,'jewel',mineral,side*(.85+i*.14),.42+i*.096,.41,.16,1-i*.08,.12);
-      fin.rotation.z=-side*(.56+i*.17);
-    }
-  }
-  if(giant||e.guardian){
+  if(e.guardian){
     for(const side of [-1,1]) {
       part(shell,'bevel',edge,side*.66,.49,0,.75,.39,.77).rotation.z=side*.32;
       part(shell,'jewel',core,side*.65,.7,0,.12,.53,.16);
     }
   }
   fuse(shell);
-  const contact=flat(root,'slab',softSpot(0x10071f,.74),0,.038,0,2*size);
-  const paths=phantom?Array.from({length:8},()=>{
-    const path=group(scene);path.name='refraction-path';
-    part(path,'box',radiance(0xc079ff,3,.69),0,.055,0,.16,.035,14);
-    part(path,'box',radiance(0x72dfff,3,.51),0,.95,0,.045,.045,14);
-    return path;
-  }):[];
-  const quake=giant?group(scene):undefined;
-  if(quake) {
-    quake.name='quake-warning';
-    for(const r of [2.5,5,9,waveRange])flat(quake,new T.RingGeometry(r-.084,r,96),radiance(0xffaf30,2,.72),0,.07,0,1);
-  }
-  const mirrorsFX=phantom?Array.from({length:8},()=>{
-    const prism=group(scene);
-    part(prism,'jewel',mineral,0,0,0,.34,.88,.34);
-    part(prism,'ring',core,0,0,0,.53);
-    return prism;
-  }):[];
-  const protection=part(root,'orb',bright(0x81caff,.15),0,size,0,1.13*size);
-  const aim = flat(root, 'ring', bright(0xffdb78), 0, 0.052, 0, size * 0.94);
-  const warn = group(scene);
-  flat(warn, 'ring', radiance(0xff2517, 3.6), 0, 0.055, 0, 1);
-  const tele = flat(warn, 'disc', bright(0xff492d, 0.36), 0, 0.06, 0, 1);
-  const line = part(scene, 'box', radiance(0xff2916, 4, 0.72), 0, 0, 0, 0.22, 0.05, 1);
-  const fan = boss
-    ? Array.from({ length: 6 }, () => part(scene, 'box', line.material, 0, 0, 0, 0.075, 0.045, 1))
-    : [];
-  const update = (g:AetherfallGame, target?:Enemy|number) => {
-    const e = typeof target === 'object' ? target : undefined;
-    for(const prism of mirrorsFX)prism.visible=false;
-    for(const path of paths)path.visible=false;
-    if(quake)quake.visible=false;
-    for (const ray of fan) ray.visible = false;
-    root.visible = !!e && !e.dead && !g.dormant(e);
-    warn.visible = line.visible = false;
-    if (!e || !root.visible) return;
-    protection.visible=g.protectedByOre(e);
-    const t = g.elapsed * 3 + e.id;
-    place(root, e);
-    root.rotation.y = -e.facing;
-    body.position.y = size * (1.01 + Math.sin(t) * 0.074);
-    body.rotation.z = e.stun ? 0.7 : Math.sin(t) * 0.056;
-    body.rotation.x = e.flash ? -0.23 : 0;
-    contact.visible=g.world.floors.some(f=>contains(f,e)&&Math.abs(e.y-f.y)<.12);
-    const impact=Math.min(1,e.flash/.13);
-    armor.emissive.setHex(e.transition?0xff3504:0xffd3b4).multiplyScalar(e.transition?1.28:impact*2.8);
-    if(e.burn>0)armor.emissive.setHex(0xff3c08).multiplyScalar(.86+.38*Math.sin(6*t));
-    armor.roughness=1-impact*.51;
-    core.color.setHex(e.action?0xff2717:boss&&e.phase===3?0xffde65:hue).multiplyScalar(3.44+impact*2+Math.sin(t)*.58);
-    rotor.rotation.z=g.elapsed*(e.action?5:1.43);
+  return enemyPresentation(scene,root,body,e.kind,size,core,armor,hue,(g,foe,t)=>{
+    rotor.rotation.z=g.elapsed*(foe.action?5:1.43);
     fins.rotation.y=g.elapsed*.78;
     fins.position.y=.081*Math.sin(t*1.51);
-    fins.scale.setScalar((e.action?.kind==='slam'?1.39:1)+impact*.23);
-    orbits.rotation.y=g.elapsed*.83;
-    if(phantom)body.position.y+=.29+.13*Math.sin(t);
-    if(giant)body.position.y+=.22;
-    if(halo)halo.rotation.z=g.elapsed*e.phase*.21;
-    mineral.emissiveIntensity=(boss?2.6:1.27)+.42*Math.sin(t)+impact*2;
+    fins.scale.setScalar((foe.action?.kind==='slam'?1.39:1)+foe.flash*1.76);
+    mineral.emissiveIntensity=1.27+.42*Math.sin(t)+foe.flash*15;
     arms.forEach((arm, i) => {
-      arm.rotation.x = e.action ? 1.7 : 0.4 * Math.sin(t + i * 3);
-      arm.rotation.z = (i ? 1 : -1) * (0.23 + (e.phase - 1) * 0.21);
+      arm.rotation.x = foe.action ? 1.7 : .4 * Math.sin(t + i * 3);
+      arm.rotation.z = (i ? 1 : -1) * (.23 + (foe.phase - 1) * .21);
     });
-    aim.visible = g.target === e;
-    if (e.action) {
-      const { at, radius, kind } = e.action;
-      warn.visible = true;
-      place(warn, at);
-      warn.scale.set(radius, 1, radius);
-      tele.scale.setScalar(1 - e.action.time / e.action.duration);
-      if(kind==='quake'&&quake){
-        place(quake,at);quake.visible=true;
-        quake.scale.setScalar(.14+.86*(1-e.action.time/e.action.duration));
-      }
-      if(kind==='prism'){
-        mirrors(e,at).forEach((pos,i)=>{
-          const path=paths[i];
-          path.visible=i<mirrorsFX.length && i<e.phase+1;
-          place(path,at);
-          path.rotation.y=Math.atan2(pos.x-at.x,pos.z-at.z);
-          path.scale.x=.85+1.6*(1-e.action!.time/e.action!.duration);
-          const prism=mirrorsFX[i];
-          prism.visible=true;
-          place(prism,pos);
-          prism.rotation.y=g.elapsed*3;
-        });
-      }
-      if (kind === 'bolt' || kind==='fan'||kind==='lunge') {
-        line.visible = true;
-        line.position.set((e.x + at.x) / 2, (e.y + at.y) / 2 + 0.19, (e.z + at.z) / 2);
-        line.rotation.y = -e.facing;
-        line.scale.z = Math.hypot(e.x - at.x, e.z - at.z);
-        if (kind === 'fan') {
-          const length = Math.max(5, line.scale.z);
-          const count = e.phase === 2 ? 4 : 6;
-          for (let i = 0; i < count; i++) {
-            const ray = fan[i];
-            const a = e.facing + (i % 2 ? 1 : -1) * (1 + Math.floor(i / 2)) * 0.24;
-            ray.visible = true;
-            ray.rotation.y = -a;
-            ray.position.set(
-              e.x + (Math.sin(a) * length) / 2,
-              e.y + 0.19,
-              e.z - (Math.cos(a) * length) / 2,
-            );
-            ray.scale.z = length;
-          }
-        }
-      }
-    }
-  };
-  return controller(update, root);
+  });
 }
 
-type BossKind = 'ash' | 'phantom' | 'colossus';
-
-/** Shared presentation plumbing for the three deliberately separate boss rigs. */
-function bossPresentation(
-  scene: T.Object3D,
-  root: T.Group,
-  body: T.Group,
-  kind: BossKind,
-  size: number,
-  core: T.MeshBasicMaterial,
-  armor: T.MeshStandardMaterial,
-  moving: T.Object3D[],
+// Both tracks use the same world-space warnings, shield, contact and lock ring.
+// Only the articulated body is replaced when a model becomes available.
+function enemyPresentation(
+  scene: T.Object3D, root: T.Group, body: T.Group,
+  kind: Enemy['kind'] | NonNullable<Enemy['bossType']>, size: number,
+  core: T.MeshBasicMaterial, armor: T.MeshStandardMaterial, hue: number,
+  animate: (g: AetherfallGame, foe: Enemy, t: number, progress: number) => void,
 ): ModelController {
   const phantom = kind === 'phantom', giant = kind === 'colossus';
+  const protection = part(root,'orb',bright(0x81caff,.15),0,size,0,1.13*size);
   const contact = flat(root, 'slab', softSpot(0x10071f, .74), 0, .038, 0, 2 * size);
   const aim = flat(root, 'ring', bright(0xffdb78), 0, .052, 0, size * .94);
+  aim.name = 'target-ring';
   const warn = group(scene);
   flat(warn, 'ring', radiance(0xff2517, 3.6), 0, .055, 0, 1);
   const tele = flat(warn, 'disc', bright(0xff492d, .36), 0, .06, 0, 1);
   const line = part(scene, 'box', radiance(0xff2916, 4, .72), 0, 0, 0, .22, .05, 1);
-  const fan = Array.from({ length: 6 }, () => part(scene, 'box', line.material, 0, 0, 0, .075, .045, 1));
+  const fan = Array.from({ length: phantom || giant || kind === 'ash' ? 6 : 0 }, () => part(scene, 'box', line.material, 0, 0, 0, .075, .045, 1));
   const paths = phantom ? Array.from({ length: 8 }, () => {
     const path = group(scene);
     path.name = 'refraction-path';
@@ -703,7 +705,7 @@ function bossPresentation(
     part(prism, 'ring', radiance(0x53ebff, 3.1), 0, 0, 0, .53);
     return prism;
   }) : [];
-  return controller((g: AetherfallGame, target?: Enemy | number) => {
+  return controller((g, target, _dt, replacement) => {
     const foe = typeof target === 'object' ? target : undefined;
     for (const object of paths) object.visible = false;
     for (const object of mirrorFX) object.visible = false;
@@ -712,33 +714,35 @@ function bossPresentation(
     root.visible = !!foe && !foe.dead && !g.dormant(foe);
     warn.visible = line.visible = false;
     if (!foe || !root.visible) return;
-    const t = g.elapsed * 3 + foe.id;
+    const t = g.hostileTime * 3 + foe.id;
     place(root, foe);
     root.rotation.y = -foe.facing;
-    body.position.y = size * (1.01 + Math.sin(t) * .064) + (phantom ? .28 : giant ? .2 : 0);
-    body.rotation.x = foe.flash ? -.24 : (foe.knockback?.z ?? 0) * .018;
-    body.rotation.z = foe.stun ? .7 : (foe.knockback?.x ?? 0) * .018 + Math.sin(t) * .035;
     contact.visible = g.world.floors.some(f => contains(f, foe) && Math.abs(foe.y - f.y) < .12);
-    const impact = Math.min(1, foe.flash / .13);
-    armor.emissive.setHex(foe.transition ? 0xff3504 : 0xffd3b4).multiplyScalar(foe.transition ? 1.28 : impact * 2.8);
-    armor.roughness = 1 - impact * .51;
-    core.color.setHex(foe.action ? 0xff2717 : kind === 'phantom' ? 0x797aff : kind === 'colossus' ? 0xff5914 : 0xff590d)
-      .multiplyScalar(3.44 + impact * 2 + Math.sin(t) * .58);
-    moving.forEach((object, i) => {
-      object.rotation.y = g.elapsed * (i % 2 ? -.83 : .57);
-      object.rotation.x = foe.action ? 1.1 : Math.sin(t + i) * .08;
-    });
+    protection.visible = g.protectedByOre(foe);
+    body.visible = !replacement;
+    const progress = foe.action ? 1 - foe.action.time / foe.action.duration : 0;
+    if (!replacement) {
+      body.position.y = size * (1.01 + Math.sin(t) * (giant ? .024 : .064)) + (phantom ? .25 : giant ? .2 : 0);
+      body.rotation.set(0, 0, foe.stun ? .7 : Math.sin(t) * (giant ? .012 : .035));
+      recoil(body, foe.facing, foe.knockback, foe.flash, .13);
+      const impact = Math.min(1, foe.flash / .13) ** 2;
+      armor.emissive.setHex(foe.transition || foe.burn ? 0xff3504 : 0xffd3b4)
+        .multiplyScalar(impact * 3 + (foe.transition ? 1.28 : foe.burn ? .86 + .38 * Math.sin(6*t) : 0));
+      armor.roughness = 1 - impact * .51;
+      core.color.setHex(foe.action ? 0xff2717 : hue).multiplyScalar(3.44 + impact * 2 + Math.sin(t) * .58);
+      animate(g, foe, t, progress);
+    }
     aim.visible = g.target === foe;
     if (!foe.action) return;
     const { at, radius, kind: pattern } = foe.action;
     warn.visible = true;
     place(warn, at);
     warn.scale.set(radius, 1, radius);
-    tele.scale.setScalar(1 - foe.action.time / foe.action.duration);
+    tele.scale.setScalar(progress);
     if (pattern === 'quake' && quake) {
       place(quake, at);
       quake.visible = true;
-      quake.scale.setScalar(.14 + .86 * (1 - foe.action.time / foe.action.duration));
+      quake.scale.setScalar(.14 + .86 * progress);
     }
     if (pattern === 'prism') {
       mirrors(foe, at).forEach((position, i) => {
@@ -748,7 +752,7 @@ function bossPresentation(
         path.visible = i < foe.phase + 1;
         place(path, at);
         path.rotation.y = Math.atan2(position.x - at.x, position.z - at.z);
-        path.scale.x = .85 + 1.6 * (1 - foe.action!.time / foe.action!.duration);
+        path.scale.x = .85 + 1.6 * progress;
         prism.visible = true;
         place(prism, position);
         prism.rotation.y = g.elapsed * 3;
@@ -757,14 +761,15 @@ function bossPresentation(
     if (pattern === 'bolt' || pattern === 'fan' || pattern === 'lunge') {
       line.visible = true;
       line.position.set((foe.x + at.x) / 2, (foe.y + at.y) / 2 + .19, (foe.z + at.z) / 2);
-      line.rotation.y = -foe.facing;
+      const yaw = Math.atan2(at.x - foe.x, foe.z - at.z);
+      line.rotation.y = -yaw;
       line.scale.z = Math.hypot(foe.x - at.x, foe.z - at.z);
       if (pattern === 'fan') {
         const length = Math.max(5, line.scale.z);
         const count = foe.phase === 2 ? 4 : 6;
         for (let i = 0; i < count; i++) {
           const ray = fan[i];
-          const angle = foe.facing + (i % 2 ? 1 : -1) * (1 + Math.floor(i / 2)) * .24;
+          const angle = yaw + (i % 2 ? 1 : -1) * (1 + Math.floor(i / 2)) * .24;
           ray.visible = true;
           ray.rotation.y = -angle;
           ray.position.set(foe.x + Math.sin(angle) * length / 2, foe.y + .19, foe.z - Math.cos(angle) * length / 2);
@@ -775,113 +780,215 @@ function bossPresentation(
   }, root);
 }
 
-/** Ash is a floating magma heart with obsidian pauldrons and twin ring blades. */
+/** A suspended heart, six independently floating pauldrons and paired fire blades. */
 export function ash(scene: T.Object3D, _e: Enemy): ModelController {
-  const root = group(scene), body = group(root, 0, 1, 0);
+  const root = group(scene), body = group(root);
   body.name = 'construct-ash';
-  body.scale.set(1.16, 1.27, 1.12);
+  body.scale.set(1.16, 1.22, 1.12);
   const obsidian = surface('metal', 0x21151d), edge = surface('gold', 0xffb344);
-  const armor = surface('metal', 0x41232b), lava = surface('lava', 0x792517, 0xff4b13, 2.7);
+  const armor = surface('metal', 0x503246), lava = surface('lava', 0x792517, 0xff4b13, 2.7);
   const core = radiance(0xff5b13, 4.4);
-  part(body, 'orb', obsidian, 0, .26, 0, .79, .74, .72);
-  part(body, 'orb', lava, 0, .25, -.38, .6, .62, .31).name = 'ash-lava-core';
-  part(body, 'jewel', core, 0, .25, -.63, .17, .34, .08);
-  const moving: T.Object3D[] = [];
-  for (const side of [-1, 1]) {
-    const shoulder = group(body, side * .73, .68, .08);
-    shoulder.rotation.z = side * .18;
-    moving.push(shoulder);
-    for (let i = 0; i < 3; i++) {
-      const plate = part(shoulder, 'bevel', i ? armor : obsidian, -side * i * .11, i * .08, 0, .7 - i * .11, .3, .78 - i * .08);
-      plate.rotation.z = side * (.2 + i * .12);
-      part(shoulder, 'jewel', core, -side * i * .13, .04 + i * .1, -.42, .06, .14, .04);
-    }
-    const sword = group(body, side * 1.02, -.02, -.27);
-    sword.rotation.z = side * .2;
-    part(sword, 'pillar', edge, 0, 0, 0, .075, .78, .075);
-    part(sword, 'bevel', obsidian, 0, -.85, 0, .19, 1.35, .12);
-    part(sword, 'jewel', lava, 0, -.86, -.08, .07, 1.12, .035);
-    const ring = part(sword, new T.TorusGeometry(.31, .055, 10, 32), core, 0, -.39, -.14, 1, 1, 1);
-    ring.rotation.x = Math.PI / 2;
-    const ring2 = part(sword, new T.TorusGeometry(.24, .035, 10, 32), edge, 0, -.77, -.14, 1, 1, 1);
-    ring2.rotation.x = Math.PI / 2;
+  const heart = group(body, 0, .16, -.12);
+  part(heart, new T.IcosahedronGeometry(.5, 2), lava).name = 'ash-lava-core';
+  part(heart, 'orb', radiance(0xff5b13, 2.2, .19), 0, 0, 0, .57);
+  const cage = group(body, 0, .16, -.08);
+  for (let i = 0; i < 10; i++) {
+    const segment = group(cage);
+    segment.rotation.y = i * Math.PI / 5;
+    part(segment, 'jewel', i % 2 ? obsidian : armor, 0, -.48, .55, .16, .38, .13).rotation.x = .57;
+    part(segment, 'jewel', core, 0, -.45, .66, .04, .24, .055).rotation.x = .57;
   }
-  const rune = part(body, 'ring', core, 0, .27, .06, .72);
-  rune.rotation.x = Math.PI / 2;
-  return bossPresentation(scene, root, body, 'ash', 1.85, core, armor, moving);
+  fuse(cage);
+  const crown = group(body, 0, .99, .02);
+  part(crown, 'jewel', obsidian, 0, 0, 0, .34, .51, .29);
+  part(crown, 'jewel', core, 0, -.03, -.275, .055, .21, .052);
+  const plateShape = relief([[-.35,-.09],[-.25,.14],[.24,.18],[.4,-.04],[.13,-.16]], .49, .027);
+  const blade = relief([[-.14,-.31],[.14,-.31],[.19,-.61],[.13,-1.44],[0,-1.78],[-.13,-1.44],[-.19,-.61]], .105, .02);
+  const sides = [-1,1].map(side => {
+    part(crown, plume([[side*.15,0,.02],[side*.4,.23,.06],[side*.52,.62,.16]],.115,.09),edge);
+    const plates = Array.from({length:3},(_,i)=>{
+      const pivot = group(body,side*(.88+.15*i),0,.06);
+      pivot.name = 'obsidian-pauldron';
+      pivot.rotation.z = side * (.26 + i*.11);
+      part(pivot,plateShape,obsidian,0,0,0,side*(1-i*.08),.82,1-i*.06);
+      part(pivot,'jewel',core,0,-.06,-.26,.22,.038,.034).rotation.z=side*.17;
+      return pivot;
+    });
+    const sword = group(body, side * 1.12, .24, -.34);
+    sword.name = 'fire-greatsword';
+    part(sword,'pillar',edge,0,-.04,0,.07,.74,.07);
+    part(sword,'jewel',armor,0,.03,0,.21,.25,.21);
+    part(sword,blade,obsidian);
+    part(sword,'jewel',lava,0,-.96,-.075,.105,.65,.04);
+    for (const s of [-1,1]) {
+      part(sword,plume([[0,-.33,0],[s*.28,-.29,0],[s*.39,-.11,0]],.069,.067,[0,0,1]),edge);
+      part(sword,tube([[s*.14,-.38,-.064],[s*.16,-.65,-.064],[s*.11,-1.4,-.064],[0,-1.76,-.05]],.014),core);
+    }
+    fuse(sword);
+    const ring = part(sword,new T.TorusGeometry(.34,.046,10,40),core,0,-.52,0);
+    ring.name = 'fire-ring';
+    part(sword,new T.TorusGeometry(.257,.024,8,32),edge,0,-.88,0).rotation.x = Math.PI*.42;
+    return {side, plates, sword, ring};
+  });
+  fuse(crown);
+  return enemyPresentation(scene,root,body,'ash',1.85,core,armor,0xff590d,(_g,foe,t,progress)=>{
+    heart.position.y = .22 + Math.sin(1.6*t)*.098;
+    heart.rotation.set(t*.23,t*.35,0);
+    cage.rotation.y = -t*.27;
+    lava.emissiveIntensity = 2.8 + .51*Math.cos(t*2.6) + progress*2;
+    for(const {side,plates,sword,ring} of sides) {
+      plates.forEach((p,i)=>{
+        p.position.y = .55+i*.35+.082*Math.sin(t*1.18+i*1.4+side);
+        p.rotation.y = side*(.2+.17*Math.sin(t+i));
+      });
+      const raise = Math.sin(Math.PI*progress);
+      sword.rotation.set(.55+raise*1.73+.09*Math.sin(t+side),-side*raise*.68,side*(.41+.12*Math.cos(t)+.27*raise));
+      ring.rotation.x = 1.1 + .37*Math.sin(2*t+side);
+      ring.rotation.y = .39*Math.cos(2*t+side);
+    }
+    crown.rotation.y = .21*Math.sin(t*.68);
+    crown.position.y = 1.05 + .04*Math.sin(t+1) + .14*foe.transition;
+  });
 }
 
-/** Phantom is a refractive cloak surrounded by four astronomical prism mirrors. */
+/** Faceted, probe-refracting cloak, surrounded by four articulated astrolabes. */
 export function phantom(scene: T.Object3D, _e: Enemy): ModelController {
-  const root = group(scene), body = group(root, 0, 1, 0);
+  const root = group(scene), body = group(root);
   body.name = 'construct-phantom';
-  body.scale.set(.69, 1.12, .72);
-  const cloak = surface('crystal', 0x5364d4, 0x6c7dff, 1.8), armor = surface('metal', 0x384ca7);
-  const core = radiance(0x8d8bff, 4);
-  part(body, 'orb', cloak, 0, .38, 0, .5, .72, .4);
-  part(body, 'jewel', core, 0, .51, -.39, .1, .32, .08);
-  for (let i = 0; i < 9; i++) {
-    const angle = i * Math.PI / 8 - Math.PI / 2;
-    const panel = part(body, plume([[0, .28, 0], [Math.sin(angle) * .38, -.05, .12], [Math.sin(angle) * (1.04 + i % 2 * .16), -.82, .24]], .18, .08), cloak);
+  body.scale.set(.88, 1.24, .89);
+  const cloak = surface('crystal', 0x5364d4, 0x6c7dff, 1.3), armor = surface('metal', 0x384ca7);
+  cloak.transparent = true;
+  cloak.opacity = .56;
+  cloak.depthWrite = false;
+  cloak.side = T.DoubleSide;
+  const core = radiance(0x8d8bff, 4), ice = gem(0x53ebff,2.2), violet = gem(0x935aff,2.45);
+  const mask = group(body);
+  part(mask,'jewel',armor,0,.68,0,.34,.5,.29);
+  part(mask,'jewel',ice,0,.62,-.29,.09,.23,.06);
+  part(mask,'jewel',violet,0,.14,0,.22,.42,.21);
+  for(const side of [-1,1]){
+    part(mask,plume([[0,.48,0],[side*.4,.62,.09],[side*.69,1.25,.19]],.16,.077),armor);
+    part(mask,tube([[0,.43,-.22],[side*.27,.64,-.21],[side*.31,.91,-.08]],.022),core);
+    for(let j=0;j<3;j++)part(mask,'jewel',j===1?ice:violet,side*(.29+j*.135),.37-j*.08,.04,.077,.34,.07).rotation.z=-side*(.81+j*.19);
+  }
+  fuse(mask);
+  const panels = Array.from({length:11},(_,i)=>{
+    const angle = (i-5)*.484;
+    const panel = group(body,0,.44,0);
     panel.rotation.y = angle;
-  }
-  const moving: T.Object3D[] = [];
-  const constellation = group(body, 0, .4, .08);
-  moving.push(constellation);
-  for (let i = 0; i < 4; i++) {
-    const angle = i * Math.PI / 2;
-    const mirror = group(constellation, Math.cos(angle) * 1.08, .12 + Math.sin(angle) * .14, Math.sin(angle) * 1.08);
-    mirror.name = 'astral-mirror-' + i;
-    mirror.rotation.y = -angle;
-    part(mirror, 'jewel', gem(i % 2 ? 0x935aff : 0x53ebff, 2.8), 0, 0, 0, .22, .74, .1);
-    part(mirror, 'ring', core, 0, 0, -.08, .36);
-    part(mirror, 'ring', armor, 0, 0, -.1, .46);
-  }
-  part(body, 'jewel', core, 0, .07, -.48, .08, .2, .06);
-  return bossPresentation(scene, root, body, 'phantom', 1.85, core, armor, moving);
+    const hem = 1.48 + .21*Math.cos(2*angle) + (i%2)*.12;
+    const facet = part(panel,relief([[-.13,0],[.13,0],[.264,-hem*.79],[0,-hem],[-.264,-hem*.79]],.063,.014),cloak,0,0,.32);
+    facet.name='prism-cloak';
+    part(panel,tube([[0,-hem, .28],[.264,-hem*.79,.28],[.13,0,.28]],.011),core);
+    return panel;
+  });
+  const constellation=group(body,0,.21,0);
+  const mirrors = Array.from({length:4},(_,i)=>{
+    const a = i*Math.PI/2;
+    const mirror=group(constellation, Math.cos(a)*1.68,0,Math.sin(a)*1.68);
+    mirror.name='astral-mirror-'+i;
+    mirror.rotation.y=-a;
+    part(mirror,'jewel',i%2?violet:ice,0,0,0,.22,.54,.093);
+    part(mirror,'ring',core,0,0,0,.39);
+    part(mirror,'ring',armor,0,0,0,.48);
+    for(let j=0;j<8;j++){
+      const angle=j*Math.PI/4;
+      part(mirror,'jewel',core,Math.sin(angle)*.48,Math.cos(angle)*.48,0,.028,j%2?.054:.12,.028).rotation.z=-angle;
+    }
+    fuse(mirror);
+    const meridian=part(mirror,'ring',ice,0,0,0,.42);
+    return {mirror,meridian};
+  });
+  return enemyPresentation(scene,root,body,'phantom',1.85,core,armor,0x797aff,(g,_foe,t,progress)=>{
+    panels.forEach((panel,i)=>panel.rotation.x=-.44-.055*Math.sin(t+i)-.19*progress);
+    constellation.rotation.y=g.hostileTime*.93;
+    constellation.scale.setScalar(1+.2*Math.sin(progress*Math.PI));
+    mirrors.forEach(({mirror,meridian},i)=>{
+      mirror.position.y=.32*Math.sin(t+i*Math.PI/2);
+      meridian.rotation.y=t*(i%2?1:-1);
+      mirror.rotation.z=.26*Math.cos(t*.72+i);
+    });
+  });
 }
 
-/** Colossus is a broad gargoyle with chained mauls and a rune-lit back pillar. */
+/** Stone gargoyle with a hunched spine, folded wings and two pendulum flails. */
 export function colossus(scene: T.Object3D, _e: Enemy): ModelController {
-  const root = group(scene), body = group(root, 0, 1, 0);
-  body.name = 'construct-colossus';
-  body.scale.set(1.48, .94, 1.25);
-  const stone = surface('rock', 0x4d3034), armor = surface('metal', 0x57271b);
-  const edge = surface('gold', 0xffb344), lava = surface('lava', 0x7c2118, 0xff4b13, 2.4);
-  const core = radiance(0xff6a1e, 4.3);
-  part(body, 'orb', stone, 0, .22, 0, .88, 1.06, .68);
-  part(body, 'orb', lava, 0, .3, -.58, .46, .57, .16).name = 'colossus-lava-core';
-  part(body, 'jewel', core, 0, .3, -.72, .12, .3, .05);
-  const moving: T.Object3D[] = [];
-  for (const side of [-1, 1]) {
-    const pauldron = group(body, side * .84, .58, .02);
-    moving.push(pauldron);
-    pauldron.rotation.z = side * .22;
-    for (let i = 0; i < 3; i++) {
-      const plate = part(pauldron, 'bevel', i ? armor : stone, side * i * .1, i * .08, 0, .76 - i * .1, .32, .82 - i * .07);
-      plate.rotation.z = side * (.24 + i * .1);
+  const root=group(scene),body=group(root);
+  body.name='construct-colossus';
+  body.scale.set(1.33,1.03,1.1);
+  const stone=surface('rock',0x675057),armor=surface('metal',0x57271b);
+  const edge=surface('gold',0xffb344),lava=surface('lava',0x7c2118,0xff4b13,2.4);
+  const core=radiance(0xff6a1e,4.3);
+  const torso=group(body);
+  part(torso,lathe([[.21,-.91],[.52,-.72],[.63,-.36],[.92,.38],[.74,.81],[.34,.98]],9),stone,0,0,0,1,1,.8);
+  part(torso,'bevel',armor,0,.18,-.47,1.08,.91,.45);
+  part(torso,'orb',lava,0,.12,-.67,.34,.38,.16).name='colossus-lava-core';
+  part(torso,'jewel',core,0,.12,-.83,.1,.23,.049);
+  const head=group(body,0,.83,-.53);
+  part(head,'bevel',stone,0,0,0,.68,.59,.58);
+  part(head,'bevel',armor,0,-.22,-.29,.49,.23,.34);
+  const wing=relief([[0,0],[.76,.97],[1.16,1.09],[.97,.68],[1.23,-.08],[.72,.31],[.59,-.29],[.39,.03],[0,-.58]],.126,.026);
+  const arms=[-1,1].map(side=>{
+    part(head,plume([[side*.19,.14,0],[side*.47,.32,0],[side*.38,.7,.21]],.154,.13),stone);
+    part(head,'jewel',core,side*.147,.005,-.304,.111,.04,.044).rotation.z=side*.35;
+    part(head,'cone',edge,side*.14,-.28,-.44,.057,.24,.052).rotation.x=Math.PI;
+    const folded=part(torso,wing,stone,side*.52,.56,.32,side,1,1);
+    folded.rotation.y=-side*.58;
+    part(torso,'bevel',stone,side*.43,-.93,.02,.55,.93,.66).rotation.z=side*.17;
+    part(torso,'bevel',armor,side*.52,-1.35,-.23,.6,.43,.74);
+    for(let i=-1;i<=1;i++)part(torso,'jewel',stone,side*.52+i*.175,-1.57,-.54,.103,.24,.14).rotation.x=.68;
+    const arm=group(body,side*.97,.5,0);
+    arm.name='flail-arm';
+    part(arm,'bevel',stone,0,-.36,0,.49,1.31,.61);
+    part(arm,'bevel',armor,0,-.72,-.09,.64,.62,.77);
+    for(let i=0;i<3;i++){
+      part(arm,'bevel',i===1?armor:stone,side*i*.082,i*.163,0,.95-i*.16,.32,.95-i*.087).rotation.z=side*.32;
+      part(arm,'jewel',core,side*i*.085,i*.163,-.486+i*.045,.22,.04,.05).rotation.z=side*.32;
     }
-    const arm = group(body, side * .91, -.1, 0);
-    part(arm, 'pillar', edge, 0, -.37, 0, .2, .7, .2);
-    const chain = tube([[0, -.66, 0], [side * .1, -1.07, -.04], [side * .08, -1.38, -.09]], .065, 12);
-    part(arm, chain, edge);
-    const hammer = part(arm, 'bevel', stone, 0, -1.48, -.09, .48, .42, .42);
-    hammer.rotation.z = side * .22;
-    part(arm, 'jewel', lava, 0, -1.48, -.33, .17, .24, .06);
+    fuse(arm);
+    const chain=group(arm,0,-.96,-.21);
+    const linkShape=new T.TorusGeometry(.089,.027,6,14);
+    for(let j=0;j<5;j++){
+      const link=part(chain,linkShape,edge,0,-.135*j,0,.94,1.29,1);
+      link.name='chain-link';
+      link.rotation.y=Math.PI/4+j*Math.PI/2;
+    }
+    const hammer=group(chain,0,-.84,0);
+    hammer.name='chain-maul';
+    part(hammer,new T.DodecahedronGeometry(.39),stone);
+    for(const x of [-.16,.16])part(hammer,'pillar',armor,x,0,0,.364,.102,.364).rotation.z=Math.PI/2;
+    part(hammer,'jewel',lava,0,0,-.355,.14,.21,.06);
+    for(let i=0;i<6;i++){
+      const a=i*Math.PI/3;
+      part(hammer,'cone',edge,0,.39*Math.cos(a),.39*Math.sin(a),.075,.23,.075).rotation.x=a;
+    }
+    fuse(hammer);
+    return {side,arm,chain,hammer};
+  });
+  fuse(head);
+  fuse(torso);
+  const pillar=group(body,0,.64,.45);
+  pillar.name='rune-pillar';
+  part(pillar,'bevel',stone,0,.67,0,.53,1.93,.51);
+  for(const y of [.08,1.47])part(pillar,'bevel',edge,0,y,0,.64,.13,.62);
+  for(let i=0;i<5;i++){
+    const rune=part(pillar,tube([[-.107,.09,0],[0,-.037,0],[.107,.09,0]],.024,6),core,0,.23+i*.25,-.27);
+    rune.name='rune';
+    rune.rotation.z=i%2?Math.PI:0;
   }
-  const pillar = group(body, 0, .64, .45);
-  pillar.name = 'rune-pillar';
-  part(pillar, 'pillar', stone, 0, .72, 0, .23, 1.74, .2);
-  for (let i = 0; i < 5; i++) {
-    part(pillar, 'jewel', core, 0, .13 + i * .3, -.22, .07, .13, .025);
-    part(pillar, 'ring', edge, 0, i * .3, 0, .28 + i * .025);
-  }
-  return bossPresentation(scene, root, body, 'colossus', 1.85, core, armor, moving);
+  return enemyPresentation(scene,root,body,'colossus',1.85,core,armor,0xff5914,(_g,_foe,t,progress)=>{
+    const raise=Math.sin(Math.PI*progress);
+    head.rotation.x=-.16+.13*Math.sin(t*.61)+raise*.31;
+    for(const {side,arm,chain,hammer} of arms) {
+      arm.rotation.x=.43+.1*Math.sin(t+side)+raise*1.92;
+      arm.rotation.z=side*(.25+.21*raise);
+      chain.rotation.x=-arm.rotation.x*.76+.19*Math.cos(t+side)+raise*1.44;
+      hammer.rotation.y=side*.45*Math.sin(t*1.13);
+    }
+  });
 }
 
 export function construct(scene: T.Object3D, e: Enemy): ModelController {
-  if (e.kind === 'boss' && e.bossType === 'ash') return ash(scene, e);
-  if (e.kind === 'boss' && e.bossType === 'phantom') return phantom(scene, e);
-  if (e.kind === 'boss' && e.bossType === 'colossus') return colossus(scene, e);
-  return constructGeneric(scene, e);
+  if (e.kind !== 'boss') return constructGeneric(scene, e);
+  return ({ ash, phantom, colossus })[e.bossType ?? 'ash'](scene, e);
 }

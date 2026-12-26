@@ -133,10 +133,12 @@ export function fuse(parent:T.Object3D){
   }
 }
 
-export function disposeScene(scene:T.Scene){
+export function disposeScene(scene:T.Object3D){
   const mats=new Set<T.Material>(),geos=new Set<T.BufferGeometry>(),textures=new Set<T.Texture>();
+  const skeletons=new Set<T.Skeleton>();
   scene.traverse(o=>{
-    if(o instanceof T.Mesh || o instanceof T.Points){
+    if(o instanceof T.SkinnedMesh)skeletons.add(o.skeleton);
+    if(o instanceof T.Mesh || o instanceof T.Points || o instanceof T.Line){
       geos.add(o.geometry);
       for (const m of Array.isArray(o.material)?o.material:[o.material])mats.add(m);
     }
@@ -149,6 +151,11 @@ export function disposeScene(scene:T.Scene){
       for(const u of Object.values(m.uniforms))if(u.value instanceof T.Texture)textures.add(u.value);
     m.dispose();
   }
-  geos.forEach(g=>g.dispose());textures.forEach(t=>t.dispose());
+  skeletons.forEach(s=>s.dispose());
+  geos.forEach(g=>g.dispose());
+  textures.forEach(t=>{
+    t.dispose();
+    if(typeof ImageBitmap !== 'undefined' && t.image instanceof ImageBitmap)t.image.close();
+  });
   scene.clear();
 }

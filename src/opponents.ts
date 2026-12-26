@@ -48,7 +48,9 @@ const patterns: Pattern[][] = [
   ['fan', 'lunge', 'slam'],
   ['meteor', 'fan', 'slam', 'lunge'],
 ];
-const telegraph = { lunge: 0.56, bolt: 0.65, slam: 0.88, fan: 0.74, meteor: 0.55, prism: 1, quake: 0.95 };
+const telegraph = { lunge: 0.56, bolt: 0.65, slam: 0.88, fan: 0.74, meteor: 0.55, prism: 1.15, quake: 1.05 };
+export const waveWidth=.65;
+export const waveRange=16;
 function begin(g: AetherfallGame, e: Enemy, kind: Pattern) {
   const p = g.player;
   const duration = telegraph[kind] * (g.affixes.includes('rapid') ? 0.76 : 1);
@@ -76,7 +78,7 @@ function resolve(g: AetherfallGame, e: Enemy) {
     g.emit('cast',at,-1);
   } else if(kind==='quake') {
     const duration=1.85;
-    g.hazards.push({...at,owner:e,shockwave:true,duration,remaining:duration,radius:16,damage:17+e.phase*2});
+    g.hazards.push({...at,owner:e,shockwave:true,duration,remaining:duration,radius:waveRange,damage:17+e.phase*2});
     g.emit('smash',at,-1);
   } else if (kind === 'meteor') {
     for (let i = 0; i < 5; i++) {

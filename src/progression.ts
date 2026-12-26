@@ -1,4 +1,4 @@
-import type { EnemyKind, SaveData, Upgrade, LevelId, Supply } from './types';
+import type { ArchiveId, SaveData, Upgrade, LevelId, Supply } from './types';
 import { MAX_RANK } from './save';
 
 export const upgrades: Record<Upgrade, { name: string; desc: string; price: number }> = {
@@ -7,10 +7,12 @@ export const upgrades: Record<Upgrade, { name: string; desc: string; price: numb
   flux: { name: '流光回路', desc: '动能恢复 +18%，冲刺冷却 −0.06 秒', price: 95 },
   echo: { name: '回响棱镜', desc: '能量弹伤害 +20%，拾取半径 +0.2 米', price: 130 },
 };
-export const bestiary: Record<EnemyKind, [string, string]> = {
+export const bestiary: Record<ArchiveId, [string, string]> = {
   sentinel: ['巡弋者', '保持距离并瞄准射击。弹道锁定后横移或闪避。'],
   stalker: ['猎影', '红线标记突进路线。侧闪后用第三段轻击反攻。'],
   warden: ['重卫', '正面装甲会削减伤害。蓄力重击能破甲并打断蓄力。'],
+  phantom: ['晶窟领航员幻影', '幽蓝晶翼间的星环会召唤折射镜。紫色光路交叉前，向两条射线之间的空隙移动。'],
+  colossus: ['苍穹巨像', '金赤核心蓄力时双锤高举。等扩散的金色震波靠近，再起跳越过亮环。'],
   boss: ['熔心执政官', '每损失三分之一核心切换形态。避开火雨，冲刺穿过扇形弹幕。'],
 };
 export function rank(save: SaveData) {
@@ -42,7 +44,7 @@ export const medals = {
   strike: ['初斩', '击败任意敌人'],
   chain: ['流星', '达成 8 连击'],
   dodge: ['擦肩', '完美闪避一次'],
-  scholar: ['群敌录', '记录所有四种敌人'],
+  scholar: ['群敌录', '记录全部六种敌人'],
   explorer: ['旧日回声', '寻获三件隐藏遗物'],
   journey: ['归航', '通过三个区域'],
   clean: ['凌空', '无阵亡无坠落完成远征'],

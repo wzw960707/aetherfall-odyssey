@@ -1,4 +1,4 @@
-import type { EnemyKind, SaveData, Upgrade } from './types';
+import type { ArchiveId, SaveData, Upgrade } from './types';
 import { LEVELS } from './levels';
 import { rank, upgrades, stats, cost, medals, bestiary, affixes, blessings, relics, supplies, type Blessing } from './progression';
 import { MAX_RANK, dailySeed } from './save';
@@ -207,13 +207,19 @@ export function panel(menu: Panel, save: SaveData, game: AetherfallGame | undefi
             `<article class="${save.achievements.includes(key) ? 'earned' : ''}"><strong>${save.achievements.includes(key) ? '✦' : '◇'}　${label}</strong><p>${desc}</p>${save.achievements.includes(key)?`<button data-badge="${key}" aria-pressed="${save.badges.includes(key)}" ${!save.badges.includes(key)&&save.badges.length>=3?'disabled':''}>${save.badges.includes(key)?'取消展示':'展示徽章'}</button>`:''}</article>`,
         )
         .join('')}</div>
-      <h3>敌人图鉴　${save.archives.length} / 4</h3>
+      <h3>敌人图鉴　${save.archives.length} / ${Object.keys(bestiary).length}</h3>
       <div class="grid">${Object.entries(bestiary)
         .map(
           ([kind, [n, d]]) =>
-            `<article>${save.archives.includes(kind as EnemyKind) ? n + '<p>' + d + '</p>' : '未记录 · 击败后解锁'}</article>`,
+            `<article>${save.archives.includes(kind as ArchiveId) ? n + '<p>' + d + '</p>' : '未记录 · 击败后解锁'}</article>`,
         )
         .join('')}</div>
+      <h3 id="blessing-archive">试炼祝福图鉴</h3>
+      <p>已遇见 ${save.blessingsSeen.length} / ${Object.keys(blessings).length}　·　已获取 ${save.blessingsTaken.length} / ${Object.keys(blessings).length}</p>
+      <div class="grid">${Object.entries(blessings).map(([key,[label,desc]])=>{
+        const acquired=save.blessingsTaken.includes(key),seen=save.blessingsSeen.includes(key);
+        return `<article data-blessing="${key}" class="${acquired?'earned':''}"><strong>${seen?label:'未知祝福'}</strong><small>${acquired?'✦ 已获取':seen?'◇ 已遇见':'尚未遇见'}</small><p>${seen?desc:'在星环试炼的三选一中发现'}</p></article>`;
+      }).join('')}</div>
       <h3>秘藏　${save.discovered.length} / 3</h3>
       ${LEVELS.map((l) => `<p>${l.name}　·　${save.discovered.includes(l.id) ? l.treasure + '　' + l.lore : '前往升降台外侧的浮岛'}</p>`).join('')}`;
       break;

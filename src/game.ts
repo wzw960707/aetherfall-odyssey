@@ -17,7 +17,7 @@ import {
 } from './levels';
 import { award, medals, stats, stock, type Affix, type Blessing, type Medal } from './progression';
 import { dailySeed, ensureDaily, todayStamp } from './save';
-import { advanceFoes, createEnemy, type Enemy } from './opponents';
+import { advanceFoes, createEnemy, waveWidth, type Enemy } from './opponents';
 
 import { chooseBlessings, grade, rooms, rushLayout, rushOrder, towerLayout, towerRoom, veteranMods, type Room, type Decision } from './challenges';
 export { LEVELS };
@@ -251,8 +251,8 @@ export class AetherfallGame {
         count: '星屑 ×' + this.multiplier,
       };
     }
-    if(this.mode==='rush') return {label:'执政官连战',hint:this.intermission?'准备迎战下一位首领':'连续击败三名首领',
-      pos:this.boss??pos,count:this.wave+' / 3'};
+    if(this.mode==='rush') return {label:'执政官连战',hint:this.intermission?'场边治疗球 · '+Math.ceil(this.intermission)+' 秒后开战':'连续击败三名首领',
+      pos:this.boss??this.world.items.find(i=>!i.taken)??pos,count:this.wave+' / 3'};
     if(this.mode==='tower') return {label:'星环试炼 · '+rooms[this.room],
       hint:this.ready?'前往星门 · 登层或撤离':this.station?'靠近祭坛或商人互动':'消灭守层敌人',
       pos:this.ready?this.world.portal:this.station??this.nearest(this.livingTargets)??pos,count:'第 '+this.wave+' 层'};
@@ -350,6 +350,8 @@ export class AetherfallGame {
     this.world.foes.forEach(f=>this.spawnEnemy(f));
     this.drops.length=this.activated.length=0;
     this.offers = chooseBlessings(this.random);
+    for(const id of this.offers) if(!this.save.blessingsSeen.includes(id))this.save.blessingsSeen.push(id);
+    this.dirty=true;
     this.decision = 'blessing';
     this.reposition();
     this.revision++;
@@ -360,6 +362,7 @@ export class AetherfallGame {
       case 'blessing': {
         const key = this.offers.find(k=>k===action);
         if(!key) return false;
+        if(!this.save.blessingsTaken.includes(key))this.save.blessingsTaken.push(key);
         this.blessings[key]=(this.blessings[key]??0)+1;
         this.refresh();
         break;
@@ -844,9 +847,10 @@ export class AetherfallGame {
       if (this.target === e) this.target = null;
       this.score += boss ? 1000 : 100;
       this.reward(boss ? 140 : 12, boss ? 100 : 20);
-      if (!this.save.archives.includes(e.kind)) this.save.archives.push(e.kind);
+      const entry=e.bossType==='phantom'||e.bossType==='colossus'?e.bossType:e.kind;
+      if (!this.save.archives.includes(entry)) this.save.archives.push(entry);
       this.earn('strike');
-      if (this.save.archives.length === 4) this.earn('scholar');
+      if (this.save.archives.length === 6) this.earn('scholar');
       this.emit('kill', e);
       this.drop(e);
       this.health=Math.min(this.maxHealth,this.health+8*(this.blessings.drain??0));
@@ -1047,6 +1051,18 @@ export class AetherfallGame {
     p.x += (v.x+drift) * dt;
     p.y += v.y * dt;
     p.z += v.z * dt;
+    const sanctuary=this.world.floors[0];
+    if(sanctuary.radius) {
+      const r=dist(p,sanctuary),limit=sanctuary.radius-.65;
+      if(r>limit) {
+        const nx=(p.x-sanctuary.x)/r,nz=(p.z-sanctuary.z)/r;
+        p.x=sanctuary.x+nx*limit;
+        p.z=sanctuary.z+nz*limit;
+        const out=Math.max(0,nx*v.x+nz*v.z);
+        v.x-=nx*out;
+        v.z-=nz*out;
+      }
+    }
     // Stop at the face of a raised terrace until the player jumps. Moving lifts
     // are one-way so they cannot pin a player against a neighbouring island.
     for (const tile of this.world.floors) {
@@ -1166,7 +1182,7 @@ export class AetherfallGame {
       if (!h) break;
       h.remaining -= dt;
       if(h.shockwave) {
-        if(!h.owner.dead && Math.abs(dist(p,h)-h.radius*(1-h.remaining/h.duration))<0.65 &&
+        if(!h.owner.dead && Math.abs(dist(p,h)-h.radius*(1-h.remaining/h.duration))<waveWidth &&
             Math.abs(p.y-h.y)<1 && h.damage>0) {
           this.hurt(h.damage);
           h.damage=0;
@@ -1245,8 +1261,22 @@ export class AetherfallGame {
             this.dirty=true;
             this.extraction=this.wave%3===0;
           }
-          this.notice(this.extraction?'星门开启 · 可撤离结算或继续挑战':'战斗结束 · 核心修复');
-          if(!this.extraction)this.intermission=2.4;
+          if(this.mode==='rush') {
+            for(const orb of this.world.items)orb.taken=true;
+            const orb=this.world.items[this.wave-1];
+            // Use the nearest edge with a three-metre safety margin.
+            const p=this.player;
+            if(16-Math.abs(p.x)<=19-Math.abs(p.z)) {
+              orb.x=p.x<0?-13:13;
+              orb.z=clamp(p.z,-15,15);
+            } else {
+              orb.x=clamp(p.x,-12,12);
+              orb.z=p.z<0?-16:16;
+            }
+            orb.taken=false;
+            this.notice('首领击破 · 场边治疗球已刷新');
+          } else this.notice(this.extraction?'星门开启 · 可撤离结算或继续挑战':'战斗结束 · 核心修复');
+          if(!this.extraction)this.intermission=this.mode==='rush'?4.5:2.4;
         }
         if (this.intermission) {
           this.intermission=stepDown(this.intermission,dt);

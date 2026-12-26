@@ -22,6 +22,11 @@ export function towerRoom(seed: number, depth: number): Room {
 }
 
 export function towerLayout(seed: number, depth: number, room: Room): Layout {
+  if(room==='shop'||room==='event') {
+    // The same radial boundary is used for movement, the minimap and the mesh.
+    return {floors:[{...floor(0,0,0,38,38),radius:19}],portal:point(0,0,-16),
+      nodes:[],foes:[],winds:[],items:[]};
+  }
   const rng = randomSequence(seed + depth*727);
   const side = rng() < 0.5 ? -1 : 1;
   const offset = side * (2 + Math.floor(rng()*3));
@@ -53,7 +58,10 @@ export function towerLayout(seed: number, depth: number, room: Room): Layout {
 export function rushLayout(): Layout {
   const arena = layout(2,true);
   arena.floors.length=1;
-  arena.items.length=0;
+  // One reusable pickup slot per break. Static item meshes are built on load.
+  arena.items=rushOrder.slice(1).map((_,i)=>({
+    ...point(i? -12:12,0,0),kind:'health' as const,taken:true
+  }));
   return arena;
 }
 

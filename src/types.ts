@@ -1,5 +1,6 @@
 export type LevelId = 'sky' | 'crystal' | 'ember';
 export type EnemyKind = 'sentinel' | 'stalker' | 'warden' | 'boss';
+export type ArchiveId = EnemyKind | 'phantom' | 'colossus';
 export type Mode = 'story' | 'daily' | 'veteran' | 'tower' | 'rush';
 export type Supply = 'heal' | 'shock';
 export type Boss = 'ash' | 'phantom' | 'colossus';
@@ -42,7 +43,9 @@ export interface SaveData {
   cleared: LevelId[];
   bestTimes: Partial<Record<LevelId, number>>;
   veteran: LevelId[];
-  archives: EnemyKind[];
+  archives: ArchiveId[];
+  blessingsSeen: string[];
+  blessingsTaken: string[];
   achievements: string[];
   checkpoint?: Checkpoint;
   settings: {

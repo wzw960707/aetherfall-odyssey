@@ -3,7 +3,7 @@ import { bright, flat, fuse, group, lathe, part, place, plume, relief, tube } fr
 import { gem, radiance, softSpot, surface } from './materials';
 import type { AetherfallGame } from './game';
 import { contains } from './levels';
-import {mirrors, type Enemy} from './opponents';
+import {mirrors, waveRange, type Enemy} from './opponents';
 
 function mantle(body:T.Group,streamer:boolean){
   const fabric=surface('cloth');
@@ -257,12 +257,13 @@ export function construct(scene:T.Object3D,e:Enemy){
   const root=group(scene),body=group(root,0,1,0),shell=group(body);
   const boss=e.kind==='boss',heavy=e.kind==='warden',ranged=e.kind==='sentinel';
   const phantom=e.bossType==='phantom',giant=e.bossType==='colossus';
-  const hue=phantom?0xcc77ff:giant?0x4deeff:e.guardian?0xffdb4a:boss?0xff590d:heavy?0xffb430:ranged?0xff308e:0xff482f;
-  const armor=surface('metal',boss?0x622736:0x493358),edge=surface('gold',heavy||boss?0xffde99:0xe2b4cd);
+  const hue=phantom?0x797aff:giant?0xff5914:e.guardian?0xffdb4a:boss?0xff590d:heavy?0xffb430:ranged?0xff308e:0xff482f;
+  const armor=surface('metal',phantom?0x384ca7:giant?0x57271b:boss?0x622736:0x493358),edge=surface(phantom?'metal':'gold',phantom?0x99ddff:giant?0xffb344:heavy||boss?0xffde99:0xe2b4cd);
   const core=radiance(hue,4),iris=radiance(0xffefbf,4);
-  const mineral=boss&&!phantom&&!giant?surface('lava',0x703328,hue,2.4):gem(hue,1.25);
+  const mineral=boss&&!phantom?surface('lava',0x703328,hue,2.4):gem(hue,1.25);
   const size=e.guardian?1.48:boss?1.85:heavy?1.23:ranged?.92:.81;
-  body.scale.setScalar(size);
+  body.scale.set(size*(phantom?.78:giant?1.23:1),size*(phantom?1.08:giant?.93:1),size*(phantom?.75:giant?1.12:1));
+  body.name='construct-'+(e.bossType??e.kind);
   part(shell,lathe([[.01,-.77],[.245,-.45],[.414,-.31],[.471,.14],[.443,.37],[.219,.6],[0,.637]],12),armor);
   for(const y of [-.53,-.422,-.32]){
     const r=.28+(y+.53)*.56;
@@ -317,11 +318,22 @@ export function construct(scene:T.Object3D,e:Enemy){
     } else if(ranged) {
       for(let j=0;j<3;j++)part(arm,'jewel',mineral,s*(.276+.093*j),.44-j*.22,.085,.106,.627-j*.066,.154).rotation.z=-s*(.46+j*.31);
     }
+    if(giant) {
+      arm.scale.set(1.12,1.16,1.14);
+      const hammer=group(arm,s*.19,-.76,-.29);
+      part(hammer,'bevel',armor,0,0,0,.78,.55,.68);
+      for(const side of [-1,1]) {
+        part(hammer,'bevel',edge,side*.35,0,0,.13,.62,.76);
+        part(hammer,'bevel',core,side*.22,0,0,.038,.56,.69);
+      }
+      part(hammer,'jewel',mineral,0,0,-.36,.17,.24,.075);
+    }
+    if(phantom)arm.scale.set(.7,.83,.8);
     fuse(arm);
     return arm;
   });
   let halo:T.Group|undefined;
-  if(boss){
+  if(boss&&!giant){
     halo=group(body,0,.33,.47);
     part(halo,'ring',core,0,0,0,1.053);
     part(halo,'ring',edge,0,0,0,1.123);
@@ -334,7 +346,17 @@ export function construct(scene:T.Object3D,e:Enemy){
     }
     fuse(halo);
   }
+  const orbits=group(body,0,.23,.19);
   if(phantom) {
+    const ice=radiance(0x53ebff,3.1),violet=gem(0x935aff,2.45);
+    for(const tilt of [-1,1]) {
+      part(orbits,'ring',tilt>0?ice:violet,0,0,0,1.36).rotation.x=tilt*1.08;
+      for(let j=0;j<4;j++){
+        const shard=part(shell,'jewel',j%2?ice:violet,tilt*(1.1+j*.25),.49-j*.24,.35,.13,.7,.108);
+        shard.rotation.z=-tilt*(1.1+j*.21);
+      }
+    }
+    part(shell,'jewel',ice,0,.03,-.66,.075,.17,.07);
     for(const side of [-1,1]) for(let i=0;i<5;i++) {
       const fin=part(shell,'jewel',mineral,side*(.85+i*.14),.42+i*.096,.41,.16,1-i*.08,.12);
       fin.rotation.z=-side*(.56+i*.17);
@@ -348,6 +370,17 @@ export function construct(scene:T.Object3D,e:Enemy){
   }
   fuse(shell);
   const contact=flat(root,'slab',softSpot(0x10071f,.74),0,.038,0,2*size);
+  const paths=phantom?Array.from({length:8},()=>{
+    const path=group(scene);path.name='refraction-path';
+    part(path,'box',radiance(0xc079ff,3,.69),0,.055,0,.16,.035,14);
+    part(path,'box',radiance(0x72dfff,3,.51),0,.95,0,.045,.045,14);
+    return path;
+  }):[];
+  const quake=giant?group(scene):undefined;
+  if(quake) {
+    quake.name='quake-warning';
+    for(const r of [2.5,5,9,waveRange])flat(quake,new T.RingGeometry(r-.084,r,96),radiance(0xffaf30,2,.72),0,.07,0,1);
+  }
   const mirrorsFX=phantom?Array.from({length:8},()=>{
     const prism=group(scene);
     part(prism,'jewel',mineral,0,0,0,.34,.88,.34);
@@ -365,6 +398,8 @@ export function construct(scene:T.Object3D,e:Enemy){
     : [];
   return (g:AetherfallGame, e?:Enemy) => {
     for(const prism of mirrorsFX)prism.visible=false;
+    for(const path of paths)path.visible=false;
+    if(quake)quake.visible=false;
     for (const ray of fan) ray.visible = false;
     root.visible = !!e && !e.dead && !g.dormant(e);
     warn.visible = line.visible = false;
@@ -386,6 +421,9 @@ export function construct(scene:T.Object3D,e:Enemy){
     fins.rotation.y=g.elapsed*.78;
     fins.position.y=.081*Math.sin(t*1.51);
     fins.scale.setScalar((e.action?.kind==='slam'?1.39:1)+impact*.23);
+    orbits.rotation.y=g.elapsed*.83;
+    if(phantom)body.position.y+=.29+.13*Math.sin(t);
+    if(giant)body.position.y+=.22;
     if(halo)halo.rotation.z=g.elapsed*e.phase*.21;
     mineral.emissiveIntensity=(boss?2.6:1.27)+.42*Math.sin(t)+impact*2;
     arms.forEach((arm, i) => {
@@ -399,8 +437,17 @@ export function construct(scene:T.Object3D,e:Enemy){
       place(warn, at);
       warn.scale.set(radius, 1, radius);
       tele.scale.setScalar(1 - e.action.time / e.action.duration);
+      if(kind==='quake'&&quake){
+        place(quake,at);quake.visible=true;
+        quake.scale.setScalar(.14+.86*(1-e.action.time/e.action.duration));
+      }
       if(kind==='prism'){
         mirrors(e,at).forEach((pos,i)=>{
+          const path=paths[i];
+          path.visible=i<mirrorsFX.length && i<e.phase+1;
+          place(path,at);
+          path.rotation.y=Math.atan2(pos.x-at.x,pos.z-at.z);
+          path.scale.x=.85+1.6*(1-e.action!.time/e.action!.duration);
           const prism=mirrorsFX[i];
           prism.visible=true;
           place(prism,pos);

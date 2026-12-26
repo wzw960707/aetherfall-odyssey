@@ -67,6 +67,7 @@ export type Floor = Point & {
   travel: number;
   bridge: boolean;
   active: boolean;
+  radius?: number;
   brittle?: boolean;
   steppedAt?: number;
 };
@@ -99,6 +100,7 @@ function foe(kind: EnemyKind, x: number, y: number, z: number): Foe {
   return { kind, x, y, z };
 }
 export function contains(tile: Floor, p: Point, margin = 0) {
+  if(tile.radius) return tile.active && dist(tile,p)<=tile.radius+margin;
   return (
     tile.active &&
     Math.abs(tile.x - p.x) <= tile.w / 2 + margin &&

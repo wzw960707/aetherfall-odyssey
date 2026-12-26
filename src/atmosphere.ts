@@ -234,12 +234,24 @@ export function atmosphere(scene:T.Scene,g:AetherfallGame) {
   }));
   motes.frustumCulled=false;
   scene.add(motes);
+  const sanctuary=!!g.station;
+  if(sanctuary) {
+    const shop=g.room==='shop';
+    hemi.color.setHex(shop?0xffe5c3:0xd6efff);
+    hemi.intensity=1.58;
+    sun.color.setHex(shop?0xffcc92:0xe2d4ff);
+    sun.intensity=2.15;
+    fog.setHex(shop?0xf4cfa4:0xc9c4f4);
+    scene.fog.density=.013;
+    edge.setHex(shop?0xffdcaf:0xdbc8ff);
+    motes.material.uniforms.tint.value.setHex(shop?0xffda8c:0x91fff3).multiplyScalar(2);
+  }
   const horizon=edge.clone(),zenith=dome.material.uniforms.zenith.value.clone();
   const normalFog=scene.fog.density, tint=motes.material.uniforms.tint.value.clone();
   const red=new T.Color(0xff2809), smoke=new T.Color(0x8a1533);
   let heat=0,last=g.elapsed;
   return {sun,heat:()=>heat,probe:(renderer:T.WebGLRenderer)=>skyProbe(renderer,dome,peaks),update(camera:T.Camera){
-    time.value=g.elapsed;
+    time.value=g.elapsed*(sanctuary?.44:1);
     const phase=g.boss?.phase??1;
     heat+=((phase-1)/2-heat)*(1-Math.exp(-5*(g.elapsed-last)));
     last=g.elapsed;
@@ -250,7 +262,7 @@ export function atmosphere(scene:T.Scene,g:AetherfallGame) {
       scene.fog.color.copy(fog).lerp(red,heat*.54);
     }
     motes.material.uniforms.tint.value.copy(tint).lerp(red,heat*.65);
-    geometry.setDrawRange(0,Math.floor((ember?1200:640)+1200*heat));
+    geometry.setDrawRange(0,Math.floor((sanctuary?280:ember?1200:640)+1200*heat));
     dome.position.copy(camera.position);
     if(lava) {
       lava.emissiveIntensity=3.5+Math.sin(g.elapsed*1.7)*.4;

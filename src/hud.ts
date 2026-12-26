@@ -63,6 +63,10 @@ function map(g: AetherfallGame, target: Point) {
     c.fillStyle = f.brittle?'#f29960c2':f.lift ? '#76dac8a9' : '#7fa3bd58';
     c.strokeStyle = '#b0d9eb8a';
     c.lineWidth = 0.2;
+    if(f.radius) {
+      c.beginPath();c.arc(f.x,f.z,f.radius,0,Math.PI*2);c.fill();c.stroke();
+      continue;
+    }
     c.fillRect(f.x - f.w / 2, f.z - f.d / 2, f.w, f.d);
     c.strokeRect(f.x - f.w / 2, f.z - f.d / 2, f.w, f.d);
   }

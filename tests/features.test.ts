@@ -204,11 +204,48 @@ describe('enemy variants and challenge rules',()=>{
   it('casts mirror crossfire and an expanding, jumpable shockwave',()=>{
     for(const jump of [true,false]){
       const g=make(2,'rush');const e=g.boss!;
-      e.z=8;e.cooldown=0;tick(g);expect(e.action!.kind).toBe('prism');tick(g,61);
+      e.z=8;e.cooldown=0;tick(g);expect(e.action!.kind).toBe('prism');tick(g,71);
       expect(g.bolts.length).toBe(4);g.bolts.length=0;
-      e.bossType='colossus';e.sequence=0;e.cooldown=0;tick(g,60);expect(g.hazards[0].shockwave).toBe(true);
+      e.bossType='colossus';e.sequence=0;e.cooldown=0;tick(g,66);expect(g.hazards[0].shockwave).toBe(true);
       tick(g,20);if(jump)tap(g,'Space');tick(g,36);
       expect(g.health===100).toBe(jump);
+    }
+  });
+});
+
+describe('rush recovery, sanctuaries and collections',()=>{
+  it('spawns a single reachable orb at each break, never on final victory',()=>{
+    const g=make(2,'rush');
+    for(let i=1;i<=3;i++){
+      const boss=g.boss!;
+      Object.assign(boss,{hp:1,phase:3,z:g.player.z-1.8,x:g.player.x,stun:5});
+      g.health=20;
+      tap(g,'KeyQ');tick(g);
+      const available=g.world.items.filter(orb=>!orb.taken);
+      expect(available).toHaveLength(i===3?0:1);
+      if(i===3)break;
+      expect(Math.abs(available[0].x)).toBeLessThanOrEqual(13);
+      expect(Math.abs(available[0].z)).toBeLessThanOrEqual(16);
+      expect(g.intermission).toBeGreaterThan(4);
+      Object.assign(g.player,point(available[0].x,0,available[0].z));tick(g,10);
+      expect(available[0].taken).toBe(true);
+      expect(g.health).toBeGreaterThanOrEqual(75);
+      tick(g,265);
+    }
+    expect(g.finished).toBe(true);
+    expect(g.save.archives).toEqual(['phantom','colossus','boss']);
+  });
+  it('distinguishes offered and learned blessings and protects circular sanctuaries',()=>{
+    const g=make(0,'tower');
+    expect(g.save.blessingsSeen).toEqual(g.offers);
+    const first=g.offers[0];g.choose(first);
+    expect(g.save.blessingsTaken).toEqual([first]);
+    for(const room of ['event','shop'] as const){
+      g.world=towerLayout(0,2,room);g.room=room;g.enemies.length=0;
+      expect(g.world.floors).toHaveLength(1);
+      g.ground=g.world.floors[0];g.press('KeyD');tick(g,240);
+      expect(Math.hypot(g.player.x,g.player.z)).toBeLessThan(19);
+      expect(g.falls).toBe(0);
     }
   });
 });

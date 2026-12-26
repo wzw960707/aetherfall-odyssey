@@ -1,3 +1,4 @@
+import { blessings } from './progression';
 import type { Checkpoint, SaveData } from './types';
 
 export const KEY = 'aetherfall-save-v1';
@@ -5,7 +6,7 @@ export const MAX_RANK = 5;
 // Each loaded profile can replace only the snapshot it last read or wrote.
 const snapshots = new WeakMap<SaveData, string | null>();
 const ids = ['sky', 'crystal', 'ember'] as const;
-const kinds = ['sentinel', 'stalker', 'warden', 'boss'] as const;
+const kinds = ['sentinel', 'stalker', 'warden', 'boss', 'phantom', 'colossus'] as const;
 const defaults: SaveData = {
   version: 1,
   shards: 0,
@@ -22,6 +23,8 @@ const defaults: SaveData = {
   bestTimes: {},
   veteran: [],
   archives: [],
+  blessingsSeen: [],
+  blessingsTaken: [],
   achievements: [],
   settings: {
     music: 0.38,
@@ -108,6 +111,10 @@ export function loadSave(backup?: string): SaveData {
     save.cleared = choices(data.cleared, ids);
     save.veteran = choices(data.veteran, ids);
     save.archives = choices(data.archives, kinds);
+    const blessingIds=Object.keys(blessings);
+    save.blessingsTaken=choices(data.blessingsTaken,blessingIds);
+    const seen=choices(data.blessingsSeen,blessingIds);
+    save.blessingsSeen=blessingIds.filter(key=>seen.includes(key)||save.blessingsTaken.includes(key));
     if (Array.isArray(data.achievements)) {
       save.achievements = [
         ...new Set(data.achievements.filter((a) => typeof a === 'string' && /^[a-z]{1,24}$/.test(a))),

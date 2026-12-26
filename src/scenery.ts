@@ -80,9 +80,25 @@ export function landscape(scene:T.Scene,g:AetherfallGame){
         part(base,'bevel',gild,side*(f.w/2-.082),-.053,0,.19,.149,f.d);
         part(base,'box',accent,side*(f.w/2-.23),.012,0,.067,.041,f.d);
       }
+    }else if(f.radius){
+      const r=f.radius;
+      const floorGeo=new T.CircleGeometry(r,128);
+      const uv=floorGeo.getAttribute('uv');
+      for(let j=0;j<uv.count;j++)uv.setXY(j,uv.getX(j)*6,uv.getY(j)*6);
+      const pavement=flat(base,floorGeo,surface('ashlar',g.room==='shop'?0xe9c29d:0xb7b4e8),0,0,0,1);
+      pavement.name='sanctuary-floor';
+      part(base,new T.CylinderGeometry(r,r-.65,1.45,128),stone,0,-.735,0);
+      const glow=radiance(g.room==='shop'?0xffc060:0x94eaff,1.8);
+      for(const radius of [5.8,11.7,r-.62,r-.25])
+        flat(base,new T.RingGeometry(radius-.07,radius,128),radius>18?glow:gild,0,.028,0,1);
+      for(let j=0;j<24;j++){
+        const a=j*Math.PI/12, x=Math.sin(a)*18.72,z=Math.cos(a)*18.72;
+        part(base,'pillar',bronze,x,.34,z,.28,.74,.28);
+        part(base,'jewel',glow,x,.96,z,.16,.32,.16);
+      }
     }else platform(base,f.w,f.d,!!f.lift);
     if(f.brittle)cracks.push(fracture(base,f));
-    if (!f.bridge) {
+    if (!f.bridge && !f.radius) {
       for(const side of [-1,1]){
         part(base,'box',heat,0,.026,side*(f.d/2-.11),f.w,.025,.13);
         part(base,'box',heat,side*(f.w/2-.11),.026,0,.13,.025,f.d);
@@ -198,6 +214,7 @@ export function landscape(scene:T.Scene,g:AetherfallGame){
     fuse(obj);
     return (t:number)=>{
       root.visible=!item.taken;
+      if(g.mode==='rush')place(root,item);
       obj.rotation.y=t*1.39+i*1.56;
       obj.position.y=(relic?1.19:.82)+.112*Math.sin(t*2.7+i*1.52);
     };

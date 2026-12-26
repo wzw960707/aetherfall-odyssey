@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { combatEffects } from './environment';
+import { waveWidth } from './opponents';
 import { Bloom } from './lighting';
 import { construct, warden } from './models';
 import { bright, disposeScene, flat, group, part, place } from './geometry';
@@ -21,10 +22,22 @@ function boltModel(parent: T.Object3D) {
 }
 function hazardModel(parent: T.Object3D) {
   const obj = group(parent);
-  flat(obj, 'ring', bright(0xff3322), 0, 0.06, 0, 1);
+  const rim=flat(obj, 'ring', bright(0xff3322), 0, 0.06, 0, 1);
   const telegraph = flat(obj, 'disc', bright(0xff4125, 0.49), 0, 0.05, 0, 1);
   const meteor = part(obj, 'jewel', bright(0xff9922), 0, 8, 0, 0.27, 1.1, 0.27);
-  return { obj, telegraph, meteor };
+  const band=flat(obj,new T.RingGeometry(.5,1,96),bright(0xffb329,.64),0,.08,0,1);
+  band.name='shockwave-contact';
+  band.frustumCulled=false;
+  const pos=band.geometry.getAttribute('position');
+  function wave(radius:number) {
+    for(let i=0;i<pos.count;i++) {
+      const a=i%97*Math.PI/48;
+      const r=i<97?Math.max(0,radius-waveWidth):radius+waveWidth;
+      pos.setXY(i,Math.cos(a)*r,Math.sin(a)*r);
+    }
+    pos.needsUpdate=true;
+  }
+  return { obj, telegraph, meteor, rim, band, wave };
 }
 export class View {
   private readonly renderer: T.WebGLRenderer;
@@ -264,17 +277,21 @@ export class View {
       obj.quaternion.setFromUnitVectors(this.up, this.direction.set(b.v.x, b.v.y, b.v.z).normalize());
     });
     while (this.hazards.length < g.hazards.length) this.hazards.push(hazardModel(this.scene));
-    this.hazards.forEach(({ obj, meteor, telegraph }, i) => {
+    this.hazards.forEach(({ obj, meteor, telegraph,rim,band,wave }, i) => {
       const h = g.hazards[i];
       obj.visible = !!h;
       if (!h) return;
       const ratio = h.remaining / h.duration;
       place(obj, h);
       const radius=h.shockwave?h.radius*(1-ratio):h.radius;
-      obj.scale.set(radius, 1, radius);
+      obj.scale.set(1,1,1);
+      rim.scale.setScalar(radius);
+      band.visible=!!h.shockwave;
+      if(h.shockwave)wave(radius);
+      else telegraph.scale.setScalar(h.radius*(1-ratio));
       meteor.visible=telegraph.visible=!h.shockwave;
       meteor.position.y = ratio * 10;
-      telegraph.scale.setScalar(1 - ratio);
+
     });
     this.particles.forEach((s, i) => {
       if (s.life > 0) {

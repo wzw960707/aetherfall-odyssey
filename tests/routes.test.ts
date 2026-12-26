@@ -226,9 +226,12 @@ it('plays a full tower cycle by walking, trading, fighting and extracting throug
   for(let depth=1;depth<=4;depth++){
     expect(g.decision).toBe('blessing');
     expect(g.choose(g.offers.find(k=>k==='life'||k==='blade')??g.offers[0])).toBe(true);
-    const middle=g.world.floors[1];
-    walk(g,middle.x,4,true);
-    walk(g,0,-5,true);
+    if(g.station) {
+      walk(g,0,3);walk(g,0,-5);
+    } else {
+      const middle=g.world.floors[1];
+      walk(g,middle.x,4,true);walk(g,0,-5,true);
+    }
     if(g.station){
       walk(g,0,-9);
       tap(g,'KeyE');

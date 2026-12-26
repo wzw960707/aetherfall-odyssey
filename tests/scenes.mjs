@@ -88,13 +88,37 @@ export async function scenes(open) {
         }
       }
       out.extracted=d.finished&&save.records.wave===6;
+      const rush=new AetherfallGame(save,2,'rush');
+      view.load(rush);
+      rush.boss.cooldown=0;
+      rush.advance(STEP);draw(rush);
+      const phantom=find(o=>o.name==='construct-phantom');
+      out.phantom=phantom.scale.x<phantom.scale.y&&!!find(o=>o.name==='refraction-path'&&o.visible);
+      rush.boss.dead=true;rush.advance(STEP);draw(rush);
+      out.heal=rush.world.items.filter(i=>!i.taken).length;
+      while(rush.intermission)rush.advance(STEP);
+      rush.boss.cooldown=0;
+      rush.advance(STEP);draw(rush);
+      const giant=find(o=>o.name==='construct-colossus');
+      out.giant=giant.scale.x>giant.scale.y&&!!find(o=>o.name==='quake-warning'&&o.visible);
+      for(let i=0;i<68;i++)rush.advance(STEP);
+      draw(rush);out.band=!!find(o=>o.name==='shockwave-contact'&&o.visible);
+      const tower=new AetherfallGame(save,0,'tower');
+      tower.choose(tower.offers[0]);
+      tower.decision='ascend';tower.choose('next');
+      tower.choose(tower.offers[0]);
+      view.load(tower);draw(tower);
+      out.rest=!!find(o=>o.name==='sanctuary-floor')&&view.scene.fog.density<.018;
+      save.archives=['phantom','colossus'];
+      const archive=panel('archive',save,tower,'');
+      out.archive=['晶窟领航员幻影','苍穹巨像','试炼祝福图鉴','已获取','已遇见'].every(t=>archive.includes(t));
       out.gl=c.getContext('webgl2').getError();
       view.clear();
       return out;
     });
     assert.deepEqual(result.heights,['▲','▼']);
     assert.match(result.status,/晕.*破/);
-    for(const flag of ['arc','guide','loot','wind','debris','flock','beacon','cleared','extracted'])assert.ok(result[flag],flag);
+    for(const flag of ['phantom','giant','band','heal','rest','archive','arc','guide','loot','wind','debris','flock','beacon','cleared','extracted'])assert.ok(result[flag],flag);
     assert.equal(result.gl,0);
     assert.deepEqual(result.choices,['exit','next']);
     assert.match(result.dailyBoss,/阿什拉/);

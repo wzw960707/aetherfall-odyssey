@@ -155,3 +155,13 @@ describe('portable progression',()=>{
     expect(clean.records.rush).toEqual([1,2,3,4,5,6,7,8,9,10]);
   });
 });
+
+it('migrates old profiles and filters duplicate or unknown collection entries',()=>{
+  const s=loadSave();
+  expect(s.blessingsSeen).toEqual([]);
+  const backup=readBackup(JSON.stringify({...s,archives:['phantom','colossus','boss','ghost'],
+    blessingsSeen:['blade','blade','fake'],blessingsTaken:['life','life','fake']}));
+  expect(backup.archives).toEqual(['boss','phantom','colossus']);
+  expect(backup.blessingsSeen).toEqual(['blade','life']);
+  expect(backup.blessingsTaken).toEqual(['life']);
+});

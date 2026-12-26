@@ -3,6 +3,8 @@ import { rank } from './progression';
 import { dist } from './levels';
 import type { AetherfallGame, Event } from './game';
 import type { Point } from './types';
+const touch = navigator.maxTouchPoints > 0 || matchMedia('(any-pointer: coarse)').matches;
+document.body.classList.toggle('touch', touch);
 const keys = ['q', 'f', 'r', 'shift'],
   labels = ['Q', 'F', 'R', '⇧'];
 export const hudMarkup = `
@@ -16,10 +18,16 @@ export const hudMarkup = `
 <div id="compass-detail"></div>
 <div class="radar"><canvas width="300" height="300" id="mini-map"></canvas><div id="zone-name"></div></div>
 <div id="boss-hud"><div id="boss-name"></div><div class="bar"><i id="boss-bar"></i></div></div>
-<div id="marker" aria-hidden="true"></div><div id="interact"></div><div id="combo"></div>
-<div class="hotkeys">${(['sword', 'gem', 'sun', 'bolt'] as const).map((symbol, i) => `<div class="skill" id="ability-${keys[i]}">${icon(symbol)}<span>${labels[i]}</span><small>${['轻击', '蓄力', '能量弹', '冲刺'][i]}</small></div>`).join('')}</div>
+<div id="marker" aria-hidden="true"></div><button id="interact" hidden></button><div id="combo"></div>
+<div id="move-stick" aria-label="拖动摇杆移动"><i></i></div>
+<div class="hotkeys">${(['sword', 'gem', 'sun', 'bolt', 'jump', 'target'] as const).map((symbol, i) => {
+  const label = ['轻击', '重击', '能量弹', '冲刺', '跳跃', '锁定'][i];
+  const key = ['KeyQ','KeyF','KeyR','ShiftLeft','Space','Tab'][i];
+  const tag = touch ? 'button' : 'div';
+  return `<${tag} class="skill" id="ability-${keys[i] ?? key}" ${touch ? `data-input="${key}" aria-label="${label}"` : ''}>${icon(symbol)}<span>${touch ? '' : labels[i] ?? ''}</span><small>${label}</small></${tag}>`;
+}).join('')}</div>
 <div class="objective"><small id="objective-progress"></small><strong id="objective-title"></strong><div id="objective-hint"></div></div>
-<div id="tips">WASD 移动　·　空格 跳跃　·　点击锁定视角　·　Esc 暂停</div>
+<div id="tips">${touch ? '左侧摇杆移动 · 滑动画面转向 · 双指缩放' : 'WASD 移动　·　空格 跳跃　·　点击锁定视角　·　Esc 暂停'}</div>
 <button id="pause-btn" aria-label="暂停">${icon('pause')}</button>`;
 type Project = (p: Point, h: number) => { x: number; y: number; z: number };
 const id = (s: string) => document.getElementById(s)!;
@@ -35,7 +43,7 @@ function bar(name: string, ratio: number) {
 let panels: NodeListOf<HTMLElement> | undefined;
 function covered(x: number, y: number) {
   panels ??= document.querySelectorAll(
-    '#hud > div:not(#marker, #damage-vignette), #pause-btn, #message, #storage-error',
+    '#hud > div:not(#marker, #damage-vignette), #pause-btn, #interact, #message, #storage-error',
   );
   for (const panel of panels) {
     if (panel.hidden) continue;
@@ -91,7 +99,10 @@ export function updateHud(g: AetherfallGame, project: Project) {
   set('wallet', '✦ ' + g.save.shards);
   set('zone-name', g.level.name);
   set('objective-title', o.label);
-  set('objective-hint', o.hint);
+  set('objective-hint', touch && g.ready && o.pos === g.world.portal
+    ? '靠近星门，点按穿过星门'
+    : touch && g.index === 1 && !g.ready && g.mode !== 'daily'
+      ? '连按两次跳跃登台，重击破矿' : o.hint);
   set(
     'objective-progress',
     (g.mode === 'daily' ? '得分 ' + g.score : g.mode === 'story' ? '主线' : '精英') + '　·　' + o.count,
@@ -112,8 +123,16 @@ export function updateHud(g: AetherfallGame, project: Project) {
     bar('boss', boss.hp / boss.maxHp);
   }
   const prompt = g.prompt;
-  id('interact').hidden = !prompt;
-  set('interact', prompt);
+  const interact = id('interact');
+  interact.hidden = !prompt;
+  const key = g.interactionKey;
+  if (key) interact.dataset.input = key;
+  else delete interact.dataset.input;
+  if (touch) {
+    id('ability-Tab').setAttribute('aria-pressed', String(!!g.target));
+    set('interact', key === 'KeyE' ? (g.ready ? '穿过星门' : '共鸣踏板') :
+      key === 'KeyF' ? prompt.slice(2) : prompt);
+  } else set('interact', prompt);
   id('combo').hidden = g.combo < 2;
   set('combo', g.combo + ' × 连击');
   const mapAngle = ((((g.yaw * 180) / Math.PI) % 360) + 360) % 360;
@@ -149,7 +168,7 @@ export function updateHud(g: AetherfallGame, project: Project) {
     const t = [g.attackCooldown, g.heavyCooldown, g.projectileCooldown, g.dashCooldown][i];
     el.classList.toggle('cooling', t > 0 || g.stamina < [0, 18, 12, 25][i]);
     el.querySelector('span')!.textContent =
-      i === 1 && g.charge ? Math.round((g.charge / 0.9) * 100) + '%' : t > 0 ? t.toFixed(1) : labels[i];
+      i === 1 && g.charge ? Math.round((g.charge / 0.9) * 100) + '%' : t > 0 ? t.toFixed(1) : touch ? '' : labels[i];
   });
   map(g, o.pos);
 }

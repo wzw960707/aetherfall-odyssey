@@ -57,6 +57,7 @@ export class AetherfallGame {
   readonly level;
   readonly world: Layout;
   readonly keys = new Set<string>();
+  readonly stick = { x: 0, z: 0 };
   readonly player = { ...spawn };
   readonly velocity = point(0, 0, 0);
   readonly enemies: Enemy[] = [];
@@ -198,6 +199,12 @@ export class AetherfallGame {
       pos: nav ?? foe ?? this.world.portal,
       count: foe ? Math.ceil((100 * foe.hp) / foe.maxHp) + '%' : this.current + ' / ' + this.required,
     };
+  }
+  get interactionKey() {
+    if (this.mode === 'daily') return;
+    if (this.closeTo(this.world.portal)) return this.ready ? 'KeyE' : undefined;
+    if (this.resonantPlate) return 'KeyE';
+    if (this.world.nodes.some(n => n.kind !== 'plate' && n.hp && this.closeTo(n, 2.5))) return 'KeyF';
   }
   get prompt() {
     if (this.mode === 'daily') return '';
@@ -353,6 +360,7 @@ export class AetherfallGame {
   }
   releaseInputs() {
     this.keys.clear();
+    this.stick.x = this.stick.z = 0;
     this.charge = this.jumpBuffer = this.actionBuffer = 0;
   }
   press(key: string) {
@@ -387,7 +395,8 @@ export class AetherfallGame {
         break;
     }
   }
-  release(key: string) {
+  release(key: string, cancelled = false) {
+    if (cancelled && key === 'KeyF') this.charge = 0;
     if (key === 'KeyF' && this.charge && !this.paused && !this.finished) this.queue('F');
     this.keys.delete(key);
   }
@@ -427,9 +436,9 @@ export class AetherfallGame {
   }
 
   private direction() {
-    const x = has(this.keys, 'KeyD', 'ArrowRight') - has(this.keys, 'KeyA', 'ArrowLeft');
-    const z = has(this.keys, 'KeyW', 'ArrowUp') - has(this.keys, 'KeyS', 'ArrowDown');
-    const k = Math.hypot(x, z) || 1;
+    const x = this.stick.x + has(this.keys, 'KeyD', 'ArrowRight') - has(this.keys, 'KeyA', 'ArrowLeft');
+    const z = this.stick.z + has(this.keys, 'KeyW', 'ArrowUp') - has(this.keys, 'KeyS', 'ArrowDown');
+    const k = Math.max(1, Math.hypot(x, z));
     const f = forward(this.yaw);
     return point((f.x * z - f.z * x) / k, 0, (f.z * z + f.x * x) / k);
   }
@@ -437,8 +446,9 @@ export class AetherfallGame {
     if (this.dashCooldown || this.stamina < 25) return;
     let dir = this.direction();
     if (!dir.x && !dir.z) dir = forward(this.yaw);
-    this.velocity.x = dir.x * 17;
-    this.velocity.z = dir.z * 17;
+    const speed = 17 / Math.hypot(dir.x, dir.z);
+    this.velocity.x = dir.x * speed;
+    this.velocity.z = dir.z * speed;
     this.facing = Math.atan2(dir.x, -dir.z);
     this.dashTimer = 0.16;
     this.dashCooldown = this.attributes.dash;

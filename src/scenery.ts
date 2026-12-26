@@ -1,325 +1,212 @@
 import * as T from 'three';
-import { batch, bright, flat, group, lit, part, place } from './models';
+import { atmosphere } from './atmosphere';
+import { batch, flat, fuse, group, lathe, part, place, relief, tube } from './geometry';
+import { gem, radiance, softSpot, surface } from './materials';
+import { ruins } from './ruins';
 import { randomSequence } from './levels';
 import type { AetherfallGame } from './game';
 
-function paving(seed: number, color: number) {
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 512;
-  const c = canvas.getContext('2d')!;
-  const rng = randomSequence(seed);
-  c.fillStyle = '#374358';
-  c.fillRect(0, 0, 512, 512);
-  for (let x = 0; x < 512; x += 128)
-    for (let y = 0; y < 512; y += 128) {
-      c.fillStyle = 'hsl(210 5% ' + (82 + rng() * 14) + '%)';
-      c.fillRect(x + 1, y + 1, 126, 126);
-      c.strokeStyle = '#ffffff9a';
-      c.lineWidth = 2;
-      c.strokeRect(x + 3, y + 3, 122, 122);
-      c.strokeStyle = '#59647355';
-      c.lineWidth = 1;
-      c.strokeRect(x + 9, y + 9, 110, 110);
-      for (let k = 0; k < 48; k++) {
-        c.fillStyle = 'rgba(65,75,84,' + rng() * 0.12 + ')';
-        c.fillRect(x + rng() * 125, y + rng() * 125, rng() * 10, rng() * 4);
-      }
-      if (rng() > 0.65) {
-        c.strokeStyle = '#767f9275';
-        c.beginPath();
-        c.moveTo(x, y + 24);
-        c.lineTo(x + 29, y + 33);
-        c.lineTo(x + 49, y + 77);
-        c.stroke();
-      }
-    }
-  const tex = new T.CanvasTexture(canvas);
-  tex.wrapS = tex.wrapT = T.RepeatWrapping;
-  tex.colorSpace = T.SRGBColorSpace;
-  tex.anisotropy = 4;
-  const m = lit(color, 0.04);
-  m.map = tex;
-  return m;
+const tau=Math.PI*2;
+function current(color:number,bridge=false){
+  return new T.ShaderMaterial({
+    transparent:true,depthWrite:false,side:T.DoubleSide,
+    uniforms:{time:{value:0},tint:{value:new T.Color(color)}},
+    defines:bridge?{BRIDGE:1}:{},
+    vertexShader:`varying vec2 st;
+      void main(){st=uv*2.-1.;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+    fragmentShader:`
+      varying vec2 st;
+      uniform vec3 tint;
+      uniform float time;
+      void main(){
+        #ifdef BRIDGE
+          float s=abs(st.x);
+          float rib=pow(abs(cos((st.y-.19*s)*19.+time*1.9)),22.);
+          float edge=pow(abs(sin(st.x*15.7)),44.)*s + pow(s,14.);
+          float wave=.5+.5*sin(st.x*45.+sin(st.y*7.+time)*1.8+time);
+          gl_FragColor=vec4(tint*(.41+rib*.76+edge*2.4+wave*.15),.78+rib*.16);
+        #else
+          float r=length(st);
+          float a=atan(st.y,st.x)+time*.74+6.*r;
+          float curl=sin(4.*a+1.41*sin(a*3.-time)+sin(19.*r+time));
+          float filaments=pow(.5+.5*curl,4.)*.75;
+          float corona=pow(r,6.)*2.4+.79*pow(1.-r,3.);
+          float stars=pow(.5+.5*sin(a*25.+tan(r)*48.),15.)*filaments;
+          vec3 col=mix(vec3(.018,.004,.065),tint,.12+r*.47)*(1.+filaments*1.51);
+          col+=tint*corona+vec3(.74,1.,1.4)*stars;
+          gl_FragColor=vec4(col,.93);
+        #endif
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`
+  });
 }
 
-export function landscape(scene: T.Scene, g: AetherfallGame) {
-  const l = g.level,
-    sky = g.index === 0,
-    ember = g.index === 2;
-  const rng = randomSequence(109 + g.index);
-  const color = new T.Color(l.horizon);
-  scene.background = color;
-  scene.fog = new T.FogExp2(color, sky ? 0.019 : 0.026);
-  const dome = new T.Mesh(
-    new T.SphereGeometry(145, 32, 20),
-    new T.ShaderMaterial({
-      side: T.BackSide,
-      depthWrite: false,
-      uniforms: {
-        zenith: { value: new T.Color(l.sky) },
-        edge: { value: color },
-        sun: { value: new T.Color(ember ? 0xffdfac : 0xfff5cd) },
-      },
-      vertexShader:
-        'varying vec3 ray; void main(){ray=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
-      fragmentShader: `varying vec3 ray;
-    uniform vec3 zenith,edge,sun;
-    void main(){
-      vec3 d=normalize(ray);
-      float a=distance(d,normalize(vec3(0.47,0.27,-1.0)));
-      vec3 col=mix(edge,zenith,pow(clamp(abs(d.y)*1.4,0.,1.),.55));
-      col+=sun*(.17*exp(-a*6.)+1.7*(1.-smoothstep(.064,.069,a)));
-      gl_FragColor=vec4(col,1.);
-      #include <colorspace_fragment>
-    }`,
-    }),
-  );
-  scene.add(dome);
-  const hemi = new T.HemisphereLight(
-    sky ? 0xfff6ed : 0xddd4ff,
-    ember ? 0xff5631 : 0x748baf,
-    sky ? 1.85 : 1.44,
-  );
-  const sun = new T.DirectionalLight(ember ? 0xffb886 : sky ? 0xfff1ce : 0xe1b4ff, sky ? 2.24 : 1.95);
-  sun.position.set(20, 34, -15);
-  const cam = sun.shadow.camera;
-  cam.left = cam.bottom = -31;
-  cam.right = cam.top = 31;
-  cam.far = 90;
-  cam.updateProjectionMatrix();
-  sun.shadow.normalBias = 0.023;
-  sun.shadow.bias = -0.00033;
-  scene.add(hemi, sun);
-  const rim = new T.DirectionalLight(l.accent, 0.95);
-  rim.position.set(-4, 5, 9);
-  scene.add(rim);
+// Recessed metal rings, radiating inlays and an engraved compass rose.
+function seal(p:T.Group,r:number,metal:T.Material,light:T.Material){
+  const rim=new T.RingGeometry(.964,1,96),line=new T.RingGeometry(.991,1,96);
+  flat(p,rim,metal,0,.012,0,r);
+  flat(p,line,metal,0,.014,0,r*.916);
+  flat(p,line,metal,0,.014,0,r*.709);
+  flat(p,rim,light,0,.016,0,r*.376);
+  for(let i=0;i<24;i++){
+    const pin=group(p);
+    pin.rotation.y=i*tau/24;
+    if(i%3===0){
+      part(pin,'jewel',metal,0,.012,r*.553,r*.071,.011,r*(i%2?.224:.376));
+      part(pin,'jewel',light,0,.023,r*.566,r*.022,.009,r*.128);
+    }
+    part(pin,'jewel',i%3===0?light:metal,0,.015,r*.856,r*.021,.012,r*.052);
+  }
+}
 
-  const stone = lit(l.stone),
-    pale = lit(sky ? 0xebe2c8 : ember ? 0x8a5349 : 0x7c70b6);
-  const gold = lit(0xe1ac5f, 0.36),
-    aqua = bright(l.accent),
-    deep = lit(sky ? 0x364968 : 0x241b39);
-  const green = lit(0x48897b),
-    sage = lit(0x94b66e),
-    leaf = lit(0xba5134);
-  const crystal = lit(l.accent, 0.28);
-  crystal.emissive.set(l.accent).multiplyScalar(0.32);
-  const world = group(scene),
-    far = group(world);
-  function pillar(parent: T.Object3D, x: number, y: number, z: number, h: number, r: number) {
-    part(parent, 'pillar', pale, x, y + h * 0.5, z, r, h, r);
-    for (const f of [0.07, 0.89, 0.99]) {
-      part(parent, 'pillar', f === 0.89 ? gold : stone, x, y + h * f, z, r * 1.34, h * 0.065, r * 1.34);
-    }
-    part(parent, 'box', aqua, x, y + h * 0.58, z + r, 0.095, h * 0.39, 0.085);
-  }
-  function cluster(parent: T.Object3D, x: number, y: number, z: number, s: number) {
-    for (let i = -2; i <= 2; i++) {
-      const h = (0.4 + rng() * 0.64) * s;
-      const spire = part(
-        parent,
-        'jewel',
-        i % 2 ? crystal : pale,
-        x + i * s * 0.19,
-        y + h * 0.46,
-        z + rng() * 0.6,
-        h * 0.16,
-        h,
-        h * 0.15,
-      );
-      spire.rotation.z = -i * 0.22;
-      spire.rotation.x = rng() * 0.35;
-    }
-  }
-  const cloud = bright(0xfff8e6, 0.47);
-  for (let i = 0; i < 38; i++) {
-    const a = i * 2.399,
-      r = 31 + rng() * 41;
-    const x = Math.sin(a) * r,
-      z = Math.cos(a) * r,
-      y = -6 + rng() * 13;
-    const island = group(far, x, y, z);
-    const s = 2 + rng() * 5;
-    part(island, 'cone', stone, 0, -s, 0, s, s * 2.6, s).rotation.x = Math.PI;
-    if (sky) {
-      part(island, 'pillar', green, 0, 0.18, 0, s * 0.93, 0.5, s * 0.93);
-      pillar(island, -s * 0.45, 0, 0, 4 + rng() * 10, 0.55);
-      pillar(island, s * 0.45, 0, 0, 3 + rng() * 8, 0.55);
-      for (let j = 0; j < 5; j++)
-        part(island, 'orb', cloud, rng() * 10, -8 + rng() * 4, 0, 9 + rng() * 6, 2 + rng() * 3, 7);
-    } else if (ember) {
-      part(island, 'cone', deep, 0, 1, 0, s, s * 5, s);
-      part(island, 'pillar', aqua, 0, 0, 0, s * 1.01, 0.37, s * 1.01);
-    } else {
-      cluster(island, 0, 0, 0, s * 2);
-      part(island, 'cone', deep, 0, 17, 0, s, 12 + rng() * 18, s).rotation.x = Math.PI;
-    }
-  }
-  const below = part(world, 'disc', bright(ember ? 0xe34517 : sky ? 0xb2cce0 : 0x382865), 0, -11, 0, 122);
-  below.rotation.x = -Math.PI / 2;
-  for (const side of [-1, 1]) {
-    for (let k = 0; k < 4; k++) {
-      const x = (24 + (k % 2) * 2) * side,
-        z = -18 + k * 10;
-      if (sky) {
-        pillar(world, x, -10, z, 19 - k * 1.5, 0.98);
-        if (k < 3) part(world, 'box', pale, x, 7.9 - k * 1.5, z + 5, 2, 0.9, 11).rotation.x = 0.14;
-      } else if (ember) {
-        pillar(world, x, -10, z, 18, 1.2);
-        part(world, 'cone', aqua, x, 9, z, 0.93, 3.5, 0.93);
-      } else cluster(world, x, -2, z, 12);
-    }
-    pillar(world, side * 5, -6, -22, 16, 1.2);
-    pillar(world, side * 9, -6, -24, 13, 0.91);
-  }
-  part(world, 'box', pale, 0, 10, -22, 13, 1.3, 2.8);
-  part(world, 'ring', gold, 0, 10.7, -23, 6);
-  part(world, 'ring', aqua, 0, 10.7, -23, 5.45);
-  part(world, 'jewel', crystal, 0, 13, -23, 1.2, 3.2, 1.15);
-  const tiles = g.world.floors.map((f, i) => {
-    const base = group(f.lift || f.travel || f.bridge ? scene : world, f.x, f.y, f.z);
-    const floor = f.bridge ? aqua : paving(i, l.floor);
-    floor.map?.repeat.set(f.w / 9, f.d / 9);
-    part(base, 'box', floor, 0, -0.22, 0, f.w, 0.44, f.d);
-    if (!f.bridge) {
-      part(base, 'box', stone, 0, -0.89, 0, f.w * 0.97, 1.02, f.d * 0.97);
-      part(base, 'box', f.lift ? aqua : gold, 0, -0.49, 0, f.w, 0.12, f.d);
-      for (const side of [-1, 1]) {
-        part(base, 'box', gold, side * (f.w / 2 - 0.24), 0.012, 0, 0.075, 0.025, f.d);
-        part(base, 'box', gold, 0, 0.012, side * (f.d / 2 - 0.24), f.w, 0.025, 0.075);
-        if (f.w > 8) {
-          for (let j = 0; j < Math.floor(f.d * 2.2); j++) {
-            const x = side * (f.w / 2 - rng() * 0.7),
-              z = (rng() - 0.5) * f.d;
-            if (sky) {
-              part(
-                base,
-                'cone',
-                j % 2 ? sage : green,
-                x,
-                0.16,
-                z,
-                0.16,
-                0.28 + rng() * 0.65,
-                0.16,
-              ).rotation.z = rng() - 0.5;
-              if (j % 4 === 0) part(base, 'orb', pale, x, 0.42, z, 0.09);
-            } else if (j % 7 === 0) part(base, 'jewel', crystal, x, 0.12, z, 0.175, 0.42, 0.145);
-          }
-          if (sky && f.w > 20) {
-            const x = side * (f.w / 2 - 0.74),
-              z = -f.d * 0.5 + 1;
-            part(base, 'pillar', stone, x, 1.5, z, 0.23, 3, 0.23);
-            for (let j = 0; j < 9; j++)
-              part(
-                base,
-                'orb',
-                j % 3 ? sage : leaf,
-                x + rng() * 2 - 1,
-                2.6 + rng() * 1.75,
-                z + rng() * 2 - 1,
-                1.18,
-                0.78,
-                1.27,
-              );
-          }
-        }
+export function landscape(scene:T.Scene,g:AetherfallGame){
+  const sky=atmosphere(scene,g);
+  const {world,platform,stone,rock,gild,bronze,accent,yellow,mineral,shade,rocks}=ruins(scene,g);
+  const rng=randomSequence(170+g.index);
+  const bridge=current(g.level.accent,true);
+  const tiles=g.world.floors.map(f=>{
+    const moving=f.lift||f.travel||f.bridge;
+    const base=group(moving?scene:world,f.x,f.y,f.z);
+    if(f.bridge){
+      const deck=flat(base,'slab',bridge,0,0,0,1);
+      deck.scale.set(f.w,f.d,1);
+      for(const side of [-1,1]){
+        part(base,'bevel',gild,side*(f.w/2-.082),-.053,0,.19,.149,f.d);
+        part(base,'box',accent,side*(f.w/2-.23),.012,0,.067,.041,f.d);
       }
-      if (f.lift) flat(base, 'ring', aqua, 0, 0.04, 0, 1.3);
-    }
+    }else platform(base,f.w,f.d,!!f.lift);
+    if(moving)batch(base);
     return base;
   });
-  flat(world, 'ring', gold, 0, 0.036, 14, 3.6);
-  flat(world, 'ring', gold, 0, 0.036, 14, 3.4);
-  for (let i = 0; i < 12; i++) {
-    const a = (i * Math.PI) / 6;
-    part(world, 'jewel', gold, Math.sin(a) * 3, 0.04, 14 + Math.cos(a) * 3, 0.12, 0.02, 0.25).rotation.y =
-      a;
-  }
-  // Keep distant islands out of the shadow pass and leave the arena sunlit.
-  batch(far);
-  far.traverse((o) => {
-    if (o instanceof T.Mesh) {
-      o.castShadow = false;
-      o.receiveShadow = false;
-    }
-  });
-  scene.attach(far);
+  const compass=group(world,0,0,14);
+  seal(compass,g.index===2&&g.mode!=='daily'?2.96:3.52,gild,bronze);
   batch(world);
-  const portal = group(scene);
-  place(portal, g.world.portal, 1.94);
-  part(portal, 'ring', gold, 0, 0, 0, 2.05);
-  const door = part(portal, 'disc', bright(l.accent, 0.47), 0, 0, 0, 1.8);
-  const gate = part(portal, 'ring', aqua, 0, 0, 0, 1.84);
-  for (let j = 0; j < 8; j++) {
-    const a = (j * Math.PI) / 4;
-    part(portal, 'jewel', pale, Math.sin(a) * 2.07, Math.cos(a) * 2.07, 0, 0.2, 0.35, 0.2).rotation.z = -a;
+
+  const portal=group(scene);
+  place(portal,g.world.portal,2.064);
+  const frame=group(portal);
+  part(frame,new T.TorusGeometry(2.064,.246,12,72),stone);
+  for(const z of [-.188,.188]){
+    part(frame,'ring',gild,0,0,z,2.23);
+    part(frame,'ring',gild,0,0,z,1.91);
   }
-  portal.visible = g.mode !== 'daily';
-  const nodes = g.world.nodes.map((n, i) => {
-    const obj = group(scene, n.x, n.y, n.z);
-    if (n.kind === 'plate') {
-      part(obj, 'pillar', stone, 0, 0.063, 0, 1.3, 0.13, 1.3);
-      const disc = flat(obj, 'disc', bright(0xffbe46), 0, 0.133, 0, 1.1);
-      flat(obj, 'ring', pale, 0, 0.16, 0, 1.07);
-      for (let j = 0; j <= i; j++)
-        part(obj, 'box', stone, (j - i * 0.5) * 0.32, 0.145, 0, 0.14, 0.04, 0.81);
-      const beam = part(obj, 'pillar', bright(l.accent, 0.23), 0, 2, 0, 0.39, 4, 0.39);
-      return () => {
-        disc.material.color.setHex(n.hp ? 0xffc75a : l.accent);
-        beam.visible = !n.hp;
+  const door=part(portal,'disc',current(g.level.accent),0,0,0,1.844);
+  const gate=group(portal);
+  part(gate,'ring',accent,0,0,.18,1.84);
+  part(gate,'ring',accent,0,0,-.18,1.84);
+  for(let j=0;j<16;j++){
+    const a=j*tau/16;
+    const pin=group(frame,Math.sin(a)*2.064,Math.cos(a)*2.064,0);
+    pin.rotation.z=-a;
+    part(pin,'bevel',bronze,0,0,0,.266,.526,.463);
+    part(pin,'jewel',j%4?gild:mineral,0,.065,.226,.124,j%4?.218:.46,.109);
+    part(gate,'jewel',accent,Math.sin(a)*1.684,Math.cos(a)*1.684,.112,.068,.148,.058).rotation.z=-a;
+  }
+  fuse(frame);fuse(gate);
+  portal.visible=g.mode!=='daily';
+  const mist=softSpot(g.level.accent,.53,true);
+  const spill=flat(scene,'slab',mist,g.world.portal.x,g.world.portal.y+.04,g.world.portal.z,5.22);
+  const baseRing=lathe([[1.23,0],[1.29,.043],[1.29,.097],[1.19,.16],[1.077,.182],[0,.182]],48);
+  const nodes=g.world.nodes.map((n,i)=>{
+    const obj=group(scene,n.x,n.y,n.z);
+    flat(obj,'slab',shade,0,.032,0,3.9);
+    if(n.kind==='plate'){
+      const dial=group(obj);
+      part(dial,baseRing,stone);
+      flat(dial,'ring',gild,0,.139,0,1.212);
+      const lines=radiance(0xffa024,2.8);
+      const crest=group(dial,0,.18,0);
+      seal(crest,1.121,gild,lines);
+      flat(crest,'disc',bronze,0,.007,0,.384);
+      for(let j=0;j<=i;j++)part(crest,'bevel',lines,(j-i/2)*.176,.028,0,.082,.025,.457);
+      fuse(dial);
+      const beam=part(obj,'pillar',radiance(g.level.accent,1.7,.14),0,2,0,.296,4,.296);
+      const aura=flat(obj,'slab',softSpot(0xffaa36,.48,true),0,.218,0,2.89);
+      return ()=>{
+        lines.color.setHex(n.hp?0xffab25:g.level.accent).multiplyScalar(n.hp?2.35:3.15);
+        beam.visible=!n.hp;
+        dial.position.y=n.hp?0:-.077;
+        aura.visible=!!n.hp;
       };
     }
-    cluster(obj, 0, 0.1, 0, 1.52);
-    flat(obj, 'ring', gold, 0, 0.04, 0, 1.18);
-    return () => {
-      obj.visible = n.hp > 0;
-      obj.scale.y = n.hp === 1 ? 0.64 : 1;
+    const ridge=group(obj);
+    for(let j=0;j<9;j++){
+      const a=j*tau/9;
+      const x=Math.cos(a),z=Math.sin(a);
+      part(ridge,rocks[j%3],j%2?stone:rock,x*.694,.064,z*.693,.353,.23,.363);
+      const h=.43+rng()*.44;
+      const spike=part(ridge,'jewel',mineral,.46*x,h*.59,.46*z,h*.271,h,h*.328);
+      spike.rotation.set(z*.66,a,-x*.66,'ZXY');
+    }
+    part(ridge,'jewel',mineral,0,.922,0,.444,1.216,.42);
+    part(ridge,'jewel',accent,.121,.804,.319,.096,.76,.096);
+    flat(ridge,'ring',gild,0,.024,0,1.184);
+    flat(obj,'slab',mist,0,.042,0,2.62);
+    fuse(ridge);
+    return ()=>{
+      obj.visible=n.hp>0;
+      ridge.scale.y=n.hp===1?.64:1;
     };
   });
-  const items = g.world.items.map((item) => {
-    const obj = group(scene, item.x, item.y, item.z);
-    const m = bright(item.kind === 'health' ? 0x52ffae : item.kind === 'relic' ? 0xffc756 : 0x70faff);
-    if (item.kind === 'health') {
-      part(obj, 'box', m, 0, 0, 0, 0.46, 0.155, 0.15);
-      part(obj, 'box', m, 0, 0, 0, 0.15, 0.46, 0.15);
-    } else part(obj, 'jewel', m, 0, 0, 0, 0.17, 0.4, 0.17);
-    if (item.kind === 'relic') part(obj, 'ring', gold, 0, 0, 0, 0.53);
-    return (t: number) => {
-      obj.visible = !item.taken;
-      obj.rotation.y = t * 1.7;
-      obj.position.y = item.y + 0.81 + 0.145 * Math.sin(t * 3 + item.x);
+
+  const healing=gem(0x21ff94,2.75),dust=gem(0x23ebff,2.54),amber=gem(0xffab24,2.84);
+  const inlay=surface('cloth',0x7e2632);
+  const cross=relief([[-.063,.216],[.063,.216],[.063,.063],[.216,.063],[.216,-.063],[.063,-.063],[.063,-.216],[-.063,-.216],[-.063,-.063],[-.216,-.063],[-.216,.063],[-.063,.063]],.094);
+  const items=g.world.items.map((item,i)=>{
+    const root=group(scene,item.x,item.y,item.z),obj=group(root);
+    const relic=item.kind==='relic',health=item.kind==='health';
+    const m=health?healing:relic?amber:dust;
+    flat(root,'slab',mist,0,.036,0,1.46);
+    if(health){
+      part(obj,cross,m);
+      part(obj,'ring',gild,0,0,0,.323);
+    }else{
+      part(obj,'jewel',m,0,0,0,.185,.391,.178);
+      for(const side of [-1,1]){
+        part(obj,'jewel',relic?yellow:accent,side*.088,.006,.127,.018,.184,.019);
+        part(obj,tube([[0,-.38,0],[side*.174,-.16,.036],[side*.24,.068,.039],[side*.167,.19,.06]],.018),gild);
+      }
+    }
+    if(relic){
+      // The hidden relic remains a proximity pickup at its original coordinates.
+      const chest=group(root);
+      part(chest,'bevel',inlay,0,.283,0,1.15,.514,.713);
+      const lid=group(chest,0,.52,-.311);lid.rotation.x=-1.17;
+      part(lid,'bevel',bronze,0,.065,.34,1.14,.23,.704);
+      for(const side of [-1,1]){
+        part(chest,'bevel',gild,side*.415,.291,0,.107,.537,.746);
+        part(lid,'bevel',gild,side*.415,.077,.34,.113,.239,.724);
+      }
+      part(chest,'bevel',yellow,0,.561,0,1.026,.05,.627);
+      part(chest,'jewel',gild,0,.344,.382,.134,.157,.056);
+      part(obj,'ring',gild,0,0,0,.438);
+      fuse(chest);
+    }
+    fuse(obj);
+    return (t:number)=>{
+      root.visible=!item.taken;
+      obj.rotation.y=t*1.39+i*1.56;
+      obj.position.y=(relic?1.19:.82)+.112*Math.sin(t*2.7+i*1.52);
     };
   });
-  const specks = new T.BufferGeometry();
-  const points = new Float32Array(1400 * 3);
-  for (let i = 0; i < points.length; i++) points[i] = (rng() - 0.5) * (i % 3 === 1 ? 28 : 86);
-  specks.setAttribute('position', new T.BufferAttribute(points, 3));
-  const dust = new T.Points(
-    specks,
-    new T.PointsMaterial({
-      color: ember ? 0xffc15d : 0xfffcd7,
-      size: 0.075,
-      transparent: true,
-      opacity: 0.82,
-    }),
-  );
-  scene.add(dust);
   return {
-    sun,
-    animate() {
-      const t = g.elapsed;
-      dust.rotation.y = t * 0.025;
-      dust.position.y = 4 + 2 * Math.sin(t * 0.43);
-      portal.rotation.z = t * 0.24;
-      gate.visible = door.visible = g.ready;
-      tiles.forEach((o, i) => {
-        const f = g.world.floors[i];
-        place(o, f);
-        o.visible = f.active;
+    sun:sky.sun,
+    probe:sky.probe,
+    animate(camera:T.Camera){
+      const t=g.elapsed;
+      sky.update(camera);
+      door.material.uniforms.time.value=bridge.uniforms.time.value=t;
+      gate.rotation.z=t*.32;
+      gate.visible=door.visible=g.ready;
+      spill.visible=g.ready&&portal.visible;
+      tiles.forEach((o,i)=>{
+        const f=g.world.floors[i];
+        place(o,f);
+        o.visible=f.active;
       });
-      nodes.forEach((update) => update());
-      items.forEach((update) => update(t));
-    },
+      nodes.forEach(update=>update());
+      items.forEach(update=>update(t));
+    }
   };
 }

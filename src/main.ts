@@ -1,4 +1,5 @@
 import './style.css';
+import { bindTouch } from './touch';
 import { AetherfallGame } from './game';
 import { clamp, LEVELS } from './levels';
 import { AudioDirector } from './audio';
@@ -71,7 +72,9 @@ function titleInfo() {
 function active() {
   return !!game && !game.paused && !game.finished && loading.hidden;
 }
+const clearTouch = bindTouch(canvas, hud, () => active() ? game : undefined, completedByInput);
 function stop() {
+  clearTouch();
   if (game) {
     game.paused = true;
     game.releaseInputs();
@@ -164,12 +167,12 @@ async function launch(index: number, mode: Mode = 'story', restore = false) {
     persist();
     resume();
     if (document.hidden) openPanel('pause');
-    if (mode !== 'daily')
+    if (mode !== 'daily' && (restore || !document.body.classList.contains('touch')))
       notify((restore ? '已恢复 · ' : '') + game.level.name + '　·　' + game.level.objective);
   } catch (err) {
     error =
       err instanceof Error && err.message === 'webgl'
-        ? '未能创建 WebGL 2 环境。请在桌面浏览器开启硬件加速后重新载入。'
+        ? '未能创建 WebGL 2 环境。请在浏览器开启硬件加速后重新载入。'
         : '三维场景加载失败，请检查网络与图形设备后重新载入。';
     if (!(err instanceof Error && err.message === 'webgl')) console.error(err);
     openPanel('error');
@@ -183,6 +186,7 @@ function tick(now: number) {
   last = now;
   game.advance(dt);
   for (const event of game.events) {
+    if (event.effect === 'return') clearTouch();
     audio.play(event.effect);
     view.effect(event);
   }
@@ -213,7 +217,7 @@ function completedByInput() {
 
 app.addEventListener('click', (e) => {
   const b = (e.target as HTMLElement).closest('button');
-  if (!b || !loading.hidden || b.disabled) return;
+  if (!b || !loading.hidden || b.disabled || b.dataset.input) return;
   audio.start();
   audio.sound('menu');
   const { menu: next, index, mode, buy: key } = b.dataset;
@@ -356,7 +360,6 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keyup', (e) => {
   if (active()) game!.release(e.code);
 });
-canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 function syncPointerLock() {
   const was = locked;
   locked = document.pointerLockElement === canvas;

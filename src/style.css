@@ -621,7 +621,8 @@ body.still * {
   --pad: clamp(14px, 2.5vw, 40px);
   text-shadow: 0 1px 4px #010c19;
 }
-#hud > div {
+#hud > div,
+#interact {
   position: absolute;
 }
 #damage-vignette {
@@ -749,6 +750,9 @@ body.still * {
 }
 #interact {
   top: 64%;
+  border-inline: 0;
+  letter-spacing: normal;
+  cursor: default;
 }
 #combo {
   left: var(--pad);
@@ -849,74 +853,6 @@ body.still * {
     font-size: 13px;
   }
 }
-@media (max-width: 600px) {
-  #message {
-    top: max(22%, 210px);
-    padding: 0.6em 1em;
-    font-size: 12px;
-  }
-  .vitals {
-    width: 54vw;
-  }
-  .hotkeys {
-    bottom: 12px;
-  }
-  .objective {
-    right: auto;
-    left: 10px;
-    bottom: 88px;
-  }
-  #compass-detail {
-    top: 106px;
-    left: 10px;
-    transform: none;
-  }
-  #boss-hud {
-    top: 152px;
-    width: 80%;
-  }
-  #tips {
-    white-space: normal;
-    width: 78%;
-    bottom: 30%;
-  }
-  #combo {
-    top: max(36%, 268px);
-    font-size: 17px;
-  }
-  #interact {
-    top: 60%;
-    white-space: normal;
-  }
-}
-@media (max-width: 380px) {
-  .vitals {
-    width: min(54vw, calc(100vw - 159px));
-  }
-  .identity .icon {
-    display: none;
-  }
-  #mini-map {
-    width: 80px;
-  }
-  #pause-btn {
-    right: 112px;
-  }
-}
-@media (max-height: 490px) {
-  #tips {
-    display: none;
-  }
-  .objective {
-    bottom: 10px;
-    right: 10px;
-    left: auto;
-  }
-  .radar {
-    transform-origin: top right;
-    transform: scale(0.8);
-  }
-}
 .damage {
   position: absolute;
   color: #fff2ae;
@@ -928,4 +864,274 @@ body.still * {
 .damage.incoming {
   color: #ff967e;
   text-shadow: 0 0 5px #6e1326;
+}
+
+/* A gesture belongs to the game only inside the canvas or its controls.
+   Menus keep native scrolling and zoom. */
+#move-stick, #ability-Space, #ability-Tab, .touch nav kbd, .touch .keys {
+  display: none;
+}
+#hud, #game-canvas {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.touch button {
+  touch-action: manipulation;
+  min-height: 44px;
+}
+.touch .round, .touch #pause-btn {
+  width: 44px;
+  height: 44px;
+}
+.touch .tools {
+  top: max(10px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+}
+.touch footer {
+  bottom: max(12px, env(safe-area-inset-bottom));
+}
+.touch #overlay {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+    env(safe-area-inset-bottom) env(safe-area-inset-left);
+  grid-template-rows: minmax(0, 1fr);
+}
+.touch .modal {
+  max-height: min(94dvh, 100%);
+  overscroll-behavior: contain;
+}
+.touch .modal header {
+  position: sticky;
+  top: calc(-1 * clamp(18px, 3.6vw, 44px));
+  z-index: 1;
+  background: #10273c;
+  padding: 5px 4px;
+  margin-bottom: 12px;
+}
+.touch #hud {
+  --side: clamp(46px, 14.2vw, 64px);
+  --gap: clamp(5px, 1.6vw, 10px);
+  --bottom: max(18px, env(safe-area-inset-bottom));
+  --stick: calc(var(--side) * 2 + var(--gap));
+  --left: max(var(--pad), env(safe-area-inset-left));
+  --right: max(var(--pad), env(safe-area-inset-right));
+  --top: max(var(--pad), env(safe-area-inset-top));
+}
+.touch #move-stick,
+.touch #hud .skill,
+.touch #hud #interact[data-input] {
+  display: grid;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: pointer;
+  padding: 0;
+  border: 1px solid #f6d295ad;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 30%, #21415ddb, #091931e3);
+  box-shadow: inset 0 0 0 3px #0819398f, 0 2px 8px #02091957;
+  color: var(--ivory);
+}
+.touch #move-stick {
+  left: calc(var(--left) + 2vw);
+  bottom: var(--bottom);
+  height: var(--stick);
+  width: var(--stick);
+  place-items: center;
+  border: 1px solid #eaf4ffab;
+  background: radial-gradient(#071832aa 38%, #0a244753 40%, #15283c78);
+}
+#move-stick::before {
+  content: '';
+  position: absolute;
+  inset: 9%;
+  border: 1px dashed #dfedff89;
+  border-radius: 50%;
+}
+#move-stick i {
+  width: 42%;
+  height: 42%;
+  border: 2px solid #fee2ae;
+  background: radial-gradient(circle at 42% 35%, #b9efffd4, #467daaab 54%, #18324edb);
+  box-shadow: 0 3px 10px #051123ab;
+  border-radius: 50%;
+}
+.touch .hotkeys {
+  right: var(--right);
+  left: auto;
+  bottom: var(--bottom);
+  display: grid;
+  grid-template-areas: 'lock cast heavy' 'dash jump slash';
+  gap: var(--gap);
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.touch #ability-Tab { grid-area: lock }
+.touch #ability-r { grid-area: cast }
+.touch #ability-f { grid-area: heavy }
+.touch #ability-shift { grid-area: dash }
+.touch #ability-Space { grid-area: jump }
+.touch #ability-q { grid-area: slash }
+.touch #hud .skill {
+  height: var(--side);
+  width: var(--side);
+  align-content: center;
+  gap: 1px;
+  line-height: 1.1;
+  letter-spacing: 0;
+}
+.touch .skill .icon {
+  width: calc(var(--side) * 0.4);
+  height: calc(var(--side) * 0.4);
+}
+.touch .skill small { color: inherit; font-size: clamp(11px, 3vw, 13px); letter-spacing: 0 }
+.touch .skill span { right: -3px; top: -5px; padding: 1px 3px }
+.touch .skill span:empty { display: none }
+.touch #hud .skill.held, .touch #hud .skill[aria-pressed="true"] {
+  color: #fff;
+  background: #156578f0;
+  border-color: #bcfaff;
+  box-shadow: inset 0 0 10px #83f7ff8f;
+}
+.touch #hud #interact, .touch #tips {
+  top: auto;
+  bottom: calc(var(--bottom) + var(--stick) + 12px);
+  width: max-content;
+  max-width: 90%;
+  font-size: 12px;
+}
+.touch #hud #interact[data-input] {
+  border-radius: 24px;
+  min-width: 120px;
+  padding: 0 18px;
+  place-items: center;
+  color: #242637;
+  background: linear-gradient(110deg, #f3ce8e, #fff0c9, #eeb864);
+  text-shadow: none;
+  font-size: 15px;
+  font-weight: bold;
+}
+.touch #hud #interact.held { filter: brightness(1.18) }
+.touch #combo { top: 43% }
+.touch .vitals, .touch .radar, .touch #pause-btn, .touch #compass-detail { top: var(--top) }
+.touch .radar { right: var(--right) }
+.touch .vitals { left: var(--left) }
+.touch #pause-btn { right: calc(var(--right) + clamp(98px, 11vw, 150px) + 20px) }
+.touch .objective {
+  bottom: var(--bottom);
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+  width: max-content;
+}
+
+@media (max-width: 740px), (max-aspect-ratio: 1/1) {
+  #hud {
+    --top: max(10px, env(safe-area-inset-top));
+    --pad: 10px;
+    font-size: 12px;
+  }
+  #hud .vitals {
+    width: min(235px, calc(100% - 160px));
+    padding: 7px 9px;
+    top: var(--top);
+  }
+  .identity { gap: 4px; line-height: 16px; white-space: nowrap }
+  .identity .icon { display: none }
+  .identity small { letter-spacing: 0 }
+  .vitals .bar { margin-top: 5px; height: 6px }
+  .vitals .energy { height: 4px }
+  .tiny { margin-top: 4px; line-height: 16px; white-space: nowrap }
+  #hud .radar { top: var(--top); font-size: 11px; padding: 3px 4px 5px }
+  #mini-map { width: 80px; margin-bottom: 1px }
+  #hud #pause-btn { top: var(--top); right: 106px }
+  #hud #compass-detail {
+    top: calc(var(--top) + 76px);
+    left: var(--pad);
+    padding: 4px 8px;
+    font-size: 12px;
+    transform: none;
+  }
+  #hud .objective {
+    top: calc(var(--top) + 114px);
+    left: var(--pad);
+    bottom: auto;
+    width: max-content;
+    max-width: calc(100% - 2 * var(--pad));
+    padding: 5px 9px;
+    font-size: 12px;
+    line-height: 18px;
+    transform: none;
+  }
+  .objective strong { display: inline; font-size: 13px; margin-left: 8px }
+  .objective small { letter-spacing: 0 }
+  #hud #boss-hud {
+    top: calc(var(--top) + 168px);
+    font-size: 12px;
+    padding: 5px 8px;
+    width: min(320px, 95%);
+  }
+  #boss-hud .bar { height: 5px; margin-top: 5px }
+  #message {
+    top: calc(max(10px, env(safe-area-inset-top)) + 170px);
+    font-size: 12px;
+    padding: 6px 10px;
+  }
+  #hud:not([hidden]):has(#boss-hud:not([hidden])) ~ #message {
+    top: calc(max(10px, env(safe-area-inset-top)) + 213px);
+  }
+  #combo { top: 43%; font-size: 17px }
+  #interact { top: 65%; width: max-content; max-width: 94% }
+  #tips { white-space: normal; width: 80%; bottom: 20% }
+  .touch #hud { --pad: 10px; --top: max(10px, env(safe-area-inset-top)) }
+  .touch .title-card { top: 51% }
+  .touch nav button { justify-content: center }
+  .touch #daily-dot { position: absolute; right: 10% }
+}
+@media (max-height: 490px) and (orientation: landscape) {
+  #tips, .touch #tips { display: none }
+  #hud { --pad: 8px; font-size: 11px }
+  #hud .vitals { top: 8px; width: min(30vw, 220px); padding: 6px }
+  #hud #compass-detail { top: 8px; left: 50%; transform: translateX(-50%); padding: 4px 8px }
+  #hud #boss-hud { top: 41px; width: min(37vw, 310px); font-size: 10px; padding: 4px }
+  #hud #pause-btn { top: 8px; right: calc(max(8px, env(safe-area-inset-right)) + 84px) }
+  #hud .radar { top: 8px; font-size: 10px; padding: 2px 4px }
+  #mini-map { width: 68px }
+  #hud .objective {
+    left: 50%; top: auto; bottom: 8px; transform: translateX(-50%);
+    padding: 4px 8px; font-size: 11px; width: max-content; max-width: 37vw;
+  }
+  .objective strong { display: block; margin: 0; font-size: 12px }
+  .touch #hud { --side: 47px; --gap: 5px; --bottom: max(10px, env(safe-area-inset-bottom)) }
+  .touch #hud #interact { bottom: 84px }
+  #hud ~ #message, #hud:not([hidden]):has(#boss-hud:not([hidden])) ~ #message {
+    top: 90px; padding: 4px 8px; font-size: 11px;
+  }
+}
+@media (max-height: 600px) and (orientation: portrait) {
+  #hud #combo { top: calc(max(10px, env(safe-area-inset-top)) + 253px) }
+}
+@media (max-height: 490px) and (orientation: landscape) {
+  #title-screen .title-card {
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    display: grid;
+    grid-template-columns: 37% 1fr;
+    align-items: center;
+    gap: 4%;
+    width: min(calc(100vw - 124px), 750px);
+    padding: 0;
+  }
+  .title-card .brand { margin: 0 }
+  .brand h1 { font-size: min(6.3vw, 13vh) }
+  .brand .crest { width: 65% }
+  .brand .english { font-size: min(2vw, 16px) }
+  .title-card nav { width: 100%; gap: 2px }
+  .title-card nav button { justify-content: center; margin: 0 }
+  .tools { flex-direction: column; gap: 6px }
+  #title-screen .tools { right: 1vw }
+  #hud .vitals { width: 28vw }
+  body:not(.touch) #hud .objective { right: 8px; left: auto; transform: none }
 }

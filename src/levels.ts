@@ -99,6 +99,14 @@ export function contains(tile: Floor, p: Point, margin = 0) {
     Math.abs(tile.z - p.z) <= tile.d / 2 + margin
   );
 }
+// Find the surface seen from above, including lifts over the daily arena.
+export function floorBelow(floors: Floor[], p: Point) {
+  let top: Floor | undefined;
+  for (const f of floors) {
+    if (contains(f, p) && p.y >= f.y - 0.01 && (!top || f.y > top.y)) top = f;
+  }
+  return top;
+}
 export function layout(index: number, daily = false) {
   const floors: Floor[] = [];
   const nodes: Node[] = [];

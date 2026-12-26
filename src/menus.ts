@@ -56,7 +56,21 @@ const names: Record<Panel, [string, string]> = {
 };
 export const time = (s: number) => Math.floor(s / 60) + ':' + String(Math.floor(s) % 60).padStart(2, '0');
 const stat = (a: string, b: string | number) => `<div><small>${a}</small><strong>${b}</strong></div>`;
-const controls = `<div class="controls">${[
+const touch = () => document.body.classList.contains('touch');
+const controls = () => `<div class="controls">${(touch() ? [
+  ['移动', '拖动左侧摇杆'],
+  ['旋转视角', '滑动画面'],
+  ['调整距离', '双指缩放'],
+  ['二段跳', '跳跃 × 2'],
+  ['滑翔', '下落时按住跳跃'],
+  ['无敌冲刺', '冲刺'],
+  ['轻击三连', '按住轻击'],
+  ['蓄力重击', '按住重击后松开'],
+  ['远程攻击', '能量弹'],
+  ['锁定 / 取消', '锁定'],
+  ['共鸣 · 进入星门', '点按交互提示'],
+  ['暂停', '点按右上角 Ⅱ'],
+] : [
   ['移动', 'W A S D / 方向键'],
   ['跳跃 · 二段跳', '空格 × 2'],
   ['滑翔', '下落时按住空格'],
@@ -69,7 +83,7 @@ const controls = `<div class="controls">${[
   ['旋转视角', '鼠标 / Z、C'],
   ['调整距离', '滚轮'],
   ['暂停 · 释放指针', 'Esc / P'],
-]
+])
   .map(([a, b]) => `<span>${a}<kbd>${b}</kbd></span>`)
   .join('')}</div>`;
 export function panel(menu: Panel, save: SaveData, game: AetherfallGame | undefined, error: string) {
@@ -92,7 +106,7 @@ export function panel(menu: Panel, save: SaveData, game: AetherfallGame | undefi
       </div><p>${game!.mode === 'story' ? '主线目标与收集进度会保留，重进时从安全点出发。' : '离开本局将结束挑战，主线进度不受影响。'}</p>`;
       break;
     case 'help':
-      body = `${controls}<p>点击画面锁定鼠标，也可按住右键拖动。金色标记指向主线目标，小地图上方为北。红色区域预告攻击，冲刺前段躲过伤害可刷新冲刺。</p><p>矿簇需要两次轻击或一次重击。失足会返回安全点，遇到卡位也可从暂停菜单返回。</p>`;
+      body = `${controls()}<p>${touch() ? '移动时可同时按住技能键，锁定敌人后镜头会自动跟随。' : '点击画面锁定鼠标，也可按住右键拖动。'}金色标记指向主线目标，小地图上方为北。红色区域预告攻击，冲刺前段躲过伤害可刷新冲刺。</p><p>矿簇需要两次轻击或一次重击。失足会返回安全点，遇到卡位也可从暂停菜单返回。</p>`;
       break;
     case 'map':
       body = `<p>完成区域主线后穿过星门，即可免费解锁下一站。${cp ? '选择其他主线会替换当前检查点。' : ''}</p>
@@ -145,8 +159,9 @@ export function panel(menu: Panel, save: SaveData, game: AetherfallGame | undefi
       ${LEVELS.map((l) => `<p>${l.name}　·　${save.discovered.includes(l.id) ? l.treasure + '　' + l.lore : '前往升降台外侧的浮岛'}</p>`).join('')}`;
       break;
     case 'settings':
-      body = `${(['music', 'sfx', 'sensitivity'] as const).map((k, i) => `<label>${['环境音量', '音效音量', '鼠标灵敏度'][i]} <output>${s[k].toFixed(2)}</output><input id="${k}-range" data-setting="${k}" type="range" min="${i === 2 ? 0.4 : 0}" max="${i === 2 ? 2 : 1}" step=".01" value="${s[k]}"></label>`).join('')}
+      body = `${(['music', 'sfx', 'sensitivity'] as const).map((k, i) => `<label>${['环境音量', '音效音量', '视角灵敏度'][i]} <output>${s[k].toFixed(2)}</output><input id="${k}-range" data-setting="${k}" type="range" min="${i === 2 ? 0.4 : 0}" max="${i === 2 ? 2 : 1}" step=".01" value="${s[k]}"></label>`).join('')}
       <label>画面质量<select id="quality-select" data-setting="quality">${['high', 'balanced', 'low'].map((q, i) => `<option value="${q}" ${s.quality === q ? 'selected' : ''}>${['高 · 2048 阴影', '平衡 · 1024 阴影', '性能 · 关闭阴影'][i]}</option>`).join('')}</select></label>
+      <p>高画质开启环境反射与辉光，平衡模式保留反射。设备不支持浮点渲染时自动关闭这两项。卡顿时可选择性能模式。</p>
       ${(['motion', 'invertY', 'muted'] as const).map((key, i) => `<label>${['镜头震动与菜单动效', '反转垂直视角', '全部静音'][i]}<input type="checkbox" data-setting="${key}" ${s[key] ? 'checked' : ''}></label>`).join('')}
       <button class="danger" id="reset-save" data-menu="reset">重置本地存档</button>`;
       break;

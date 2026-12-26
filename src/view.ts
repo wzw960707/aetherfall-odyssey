@@ -1,7 +1,10 @@
 import * as T from 'three';
-import { bright, construct, disposeScene, flat, group, part, place, warden } from './models';
+import { Bloom } from './lighting';
+import { construct, warden } from './models';
+import { bright, disposeScene, flat, group, part, place } from './geometry';
 import { landscape } from './scenery';
-import { contains } from './levels';
+import { clamp, contains, dist, floorBelow } from './levels';
+import { softSpot } from './materials';
 import type { AetherfallGame, Event } from './game';
 import type { Point, SaveData } from './types';
 
@@ -24,6 +27,9 @@ function hazardModel(parent: T.Object3D) {
 }
 export class View {
   private readonly renderer: T.WebGLRenderer;
+  private readonly hdr: boolean;
+  private environment?: T.WebGLRenderTarget;
+  private bloom?: Bloom;
   private readonly reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   private readonly scene = new T.Scene();
   private readonly camera = new T.PerspectiveCamera(58, 1, 0.08, 200);
@@ -48,12 +54,19 @@ export class View {
   private mode: Quality = 'high';
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.hdr = this.renderer.extensions.has('EXT_color_buffer_float') ||
+      this.renderer.extensions.has('EXT_color_buffer_half_float');
     this.renderer.shadowMap.type = T.PCFSoftShadowMap;
     this.renderer.toneMapping = T.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.03;
     this.resize();
   }
   clear() {
+    this.scene.environment = null;
+    this.environment?.dispose();
+    this.environment = undefined;
+    this.bloom?.dispose();
+    this.bloom = undefined;
     disposeScene(this.scene);
     this.renderer.renderLists.dispose();
     this.scenery = this.hero = this.sparks = this.groundShadow = this.light = undefined;
@@ -72,7 +85,7 @@ export class View {
     this.hero = warden(this.scene);
     this.light = new T.PointLight(g.level.accent, 0, 6);
     this.scene.add(this.light);
-    this.groundShadow = flat(this.scene, 'disc', bright(0x172240, 0.38), 0, 0.05, 0, 0.46);
+    this.groundShadow = flat(this.scene, 'slab', softSpot(0x0c1024, 0.63), 0, 0.05, 0, 1.55);
     this.sparks = new T.InstancedMesh(new T.OctahedronGeometry(1), bright(0xffffff), 160);
     this.sparks.instanceMatrix.setUsage(T.DynamicDrawUsage);
     this.sparks.frustumCulled = false;
@@ -92,6 +105,20 @@ export class View {
   }
   quality(mode: Quality) {
     this.mode = mode;
+    if (this.scenery && this.hdr && mode !== 'low') {
+      this.environment ??= this.scenery.probe(this.renderer);
+      this.scene.environment = this.environment.texture;
+    } else {
+      this.scene.environment = null;
+      this.environment?.dispose();
+      this.environment = undefined;
+    }
+    if (this.scene.environment && mode === 'high') {
+      this.bloom ??= new Bloom(this.renderer);
+    } else {
+      this.bloom?.dispose();
+      this.bloom = undefined;
+    }
     const sun = this.scenery?.sun;
     this.renderer.shadowMap.enabled = mode !== 'low';
     if (sun) {
@@ -106,12 +133,16 @@ export class View {
     this.resize();
   }
   resize() {
-    this.camera.aspect = innerWidth / Math.max(1, innerHeight);
+    const width = Math.max(1, innerWidth), height = Math.max(1, innerHeight);
+    this.camera.aspect = width / height;
+    this.camera.fov = 58 + 13 * clamp((1 - this.camera.aspect) * 2, 0, 1);
     this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(
-      Math.min(devicePixelRatio, this.mode === 'high' ? 1.75 : this.mode === 'balanced' ? 1 : 0.76),
-    );
-    this.renderer.setSize(innerWidth, innerHeight, false);
+    const [limit, pixels] = this.mode === 'high' ? [1.75, 2_600_000] :
+      this.mode === 'balanced' ? [1, 1_500_000] : [0.76, 900_000];
+    const ratio = Math.min(devicePixelRatio, limit, Math.sqrt(pixels / (width * height)));
+    this.renderer.setDrawingBufferSize(width, height, ratio);
+    const canvas = this.renderer.domElement;
+    this.bloom?.resize(canvas.width, canvas.height);
   }
   project = (p: Point, height: number) => this.projected.set(p.x, p.y + height, p.z).project(this.camera);
   effect({ effect, at, value }: Event) {
@@ -181,13 +212,15 @@ export class View {
   }
   render(g: AetherfallGame, dt: number) {
     this.cameraRig(g, dt);
-    this.scenery!.animate();
-    this.hero!(g);
-    if (this.light) this.light.intensity *= Math.exp(-dt * 10);
+    this.scenery!.animate(this.camera);
     const p = g.player;
-    const ground = g.world.floors.find((f) => contains(f, p) && p.y >= f.y - 0.01);
+    const ground = g.ground ?? floorBelow(g.world.floors, p);
+    const plate = g.world.nodes.find(n => n.kind === 'plate' && n.y === ground?.y && dist(n,p) < 1.45);
+    const support = plate ? (plate.hp ? 0.22 : 0.143) * clamp((1.45-dist(plate,p))/0.32, 0, 1) : 0;
+    this.hero!(g, ground ? Math.max(0, ground.y + support - p.y) : 0);
+    if (this.light) this.light.intensity *= Math.exp(-dt * 10);
     this.groundShadow!.visible = !!ground;
-    if (ground) this.groundShadow!.position.set(p.x, ground.y + 0.033, p.z);
+    if (ground) this.groundShadow!.position.set(p.x, ground.y + support + 0.033, p.z);
     this.ghosts.forEach((obj, i) => {
       obj.visible = g.dashTimer > 0;
       if (obj.visible)
@@ -229,6 +262,7 @@ export class View {
       this.sparks!.setMatrixAt(i, this.proxy.matrix);
     });
     this.sparks!.instanceMatrix.needsUpdate = true;
-    this.renderer.render(this.scene, this.camera);
+    if (this.bloom) this.bloom.render(this.scene, this.camera);
+    else this.renderer.render(this.scene, this.camera);
   }
 }

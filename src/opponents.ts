@@ -1,4 +1,4 @@
-import { clamp, contains, dist, point, type Foe } from './levels';
+import { clamp, contains, dist, floorBelow, point, type Foe } from './levels';
 import type { Point } from './types';
 import type { AetherfallGame } from './game';
 
@@ -50,6 +50,8 @@ function begin(g: AetherfallGame, e: Enemy, kind: Pattern) {
   const p = g.player;
   const duration = telegraph[kind] * (g.mode === 'veteran' ? 0.88 : 1);
   const at = kind === 'slam' ? point(e.x, e.y, e.z) : point(p.x, p.y, p.z);
+  // A jump during wind-up must not suspend a ground hazard in the air.
+  if (kind === 'meteor') at.y = floorBelow(g.world.floors, p)?.y ?? e.y;
   const radius = kind === 'slam' ? (e.kind === 'boss' ? 4.7 : 3.2) : kind === 'lunge' ? 1.55 : 0.65;
   e.action = { kind, at, duration, time: duration, radius };
   e.sequence++;
@@ -94,10 +96,6 @@ function resolve(g: AetherfallGame, e: Enemy) {
     }
     g.emit('cast', e, -1);
   } else {
-    if (kind === 'lunge') {
-      e.x = at.x;
-      e.z = at.z;
-    }
     g.emit('smash', at, -1);
     if (dist(at, g.player) <= radius && Math.abs(g.player.y - e.y) < 1.65)
       g.hurt(boss ? 21 : e.kind === 'warden' ? 15 : 10);
@@ -130,8 +128,11 @@ export function advanceFoes(g: AetherfallGame, dt: number) {
       // Move during the final windup instead of teleporting to the impact point.
       if (e.action.kind === 'lunge' && e.action.time < 0.18) {
         const u = clamp(dt / Math.max(dt, e.action.time + dt), 0, 1);
-        e.x += (e.action.at.x - e.x) * u;
-        e.z += (e.action.at.z - e.z) * u;
+        // Preserve the telegraphed hit point, keeping the attacker's body
+        // just outside the player even when they stand their ground.
+        const reach = e.kind === 'boss' ? 1.85 : 1;
+        e.x += (e.action.at.x - Math.sin(e.facing) * reach - e.x) * u;
+        e.z += (e.action.at.z + Math.cos(e.facing) * reach - e.z) * u;
       }
       if (e.action.time <= 0) resolve(g, e);
       continue;
@@ -148,7 +149,7 @@ export function advanceFoes(g: AetherfallGame, dt: number) {
       continue;
     }
     // Constructs hover across chasms and separate to keep telegraphs visible.
-    const approach = ranged ? clamp((d - 7) / 2, -1, 1) : clamp(d - (boss ? 2.6 : 1.5), 0, 1);
+    const approach = ranged ? clamp((d - 7) / 2, -1, 1) : clamp(d - (boss ? 2.6 : 1.5), -1, 1);
     const orbit = (ranged ? 0.87 : 0.28) * Math.sin(g.elapsed * 1.6 + e.id * 3);
     const speed =
       (e.kind === 'stalker' ? 3.45 : boss ? 1.9 + e.phase * 0.36 : 2.15) *

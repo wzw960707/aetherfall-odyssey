@@ -23,7 +23,7 @@ const defaults: SaveData = {
     music: 0.38,
     sfx: 0.65,
     sensitivity: 1,
-    quality: 'high',
+    quality: typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches ? 'balanced' : 'high',
     motion: true,
     muted: false,
     invertY: false,
@@ -108,7 +108,7 @@ export function loadSave(): SaveData {
     s.music = bounded(input?.music, 1, s.music);
     s.sfx = bounded(input?.sfx, 1, s.sfx);
     s.sensitivity = bounded(input?.sensitivity, 2, s.sensitivity, 0.4);
-    if (input?.quality === 'balanced' || input?.quality === 'low') s.quality = input.quality;
+    if (input?.quality === 'high' || input?.quality === 'balanced' || input?.quality === 'low') s.quality = input.quality;
     for (const key of ['motion', 'muted', 'invertY'] as const) {
       if (typeof input?.[key] === 'boolean') s[key] = input[key];
     }

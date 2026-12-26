@@ -682,6 +682,21 @@ body.still * {
 .energy i {
   background: #8adfff;
 }
+.ultimate {
+  height: 5px;
+  margin-top: 6px;
+}
+.ultimate i {
+  background: linear-gradient(90deg, #a77bff, #f5d6ff);
+}
+.combat-state {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: #d9c7ff;
+  font-size: 11px;
+  margin-top: 4px;
+}
 .radar {
   top: var(--pad);
   right: var(--pad);
@@ -743,6 +758,19 @@ body.still * {
 }
 #boss-bar {
   background: linear-gradient(90deg, #dd3945, #ff9f61);
+}
+#boss-hud .stagger {
+  height: 5px;
+  margin-top: 5px;
+}
+#boss-stagger-bar,
+.enemy-meter em {
+  background: linear-gradient(90deg, #b58cff, #e9d7ff);
+}
+#boss-state {
+  display: block;
+  margin-top: 4px;
+  color: #e5d4ff;
 }
 #tips {
   bottom: max(17%, 114px);
@@ -961,7 +989,7 @@ body.still * {
   left: auto;
   bottom: var(--bottom);
   display: grid;
-  grid-template-areas: 'lock cast heavy' 'dash jump slash';
+  grid-template-areas: 'lock cast heavy guard' 'dash jump slash burst';
   gap: var(--gap);
   padding: 0;
   border: 0;
@@ -973,6 +1001,8 @@ body.still * {
 .touch #ability-shift { grid-area: dash }
 .touch #ability-Space { grid-area: jump }
 .touch #ability-q { grid-area: slash }
+.touch #ability-c { grid-area: guard }
+.touch #ability-x { grid-area: burst }
 .touch #hud .skill {
   height: var(--side);
   width: var(--side);
@@ -1109,6 +1139,43 @@ body.still * {
     top: 90px; padding: 4px 8px; font-size: 11px;
   }
 }
+
+/* Portrait touch HUD stack. The vitals panel gained an ultimate meter and a
+   combat-state line, so the old compass offset could intersect its bottom on
+   narrow phones. Keep the stack deterministic at both 390x844 and 360x640. */
+@media (orientation: portrait) {
+  .touch #hud #compass-detail {
+    top: calc(var(--top) + 122px);
+  }
+  .touch #hud .objective {
+    top: calc(var(--top) + 160px);
+  }
+  .touch #hud #boss-hud {
+    top: calc(var(--top) + 245px);
+  }
+  .touch #hud ~ #message {
+    top: calc(var(--top) + 247px);
+  }
+  .touch #hud:not([hidden]):has(#boss-hud:not([hidden])) ~ #message {
+    top: calc(var(--top) + 290px);
+  }
+}
+
+@media (max-width: 360px) and (orientation: portrait) {
+  .touch #hud {
+    --side: 44px;
+    --gap: 3px;
+  }
+  .touch #hud #boss-hud {
+    top: calc(var(--top) + 235px);
+  }
+  .touch #hud ~ #message {
+    top: calc(var(--top) + 237px);
+  }
+  .touch #hud:not([hidden]):has(#boss-hud:not([hidden])) ~ #message {
+    top: calc(var(--top) + 280px);
+  }
+}
 @media (max-height: 600px) and (orientation: portrait) {
   #hud #combo { top: calc(max(10px, env(safe-area-inset-top)) + 253px) }
 }
@@ -1153,6 +1220,15 @@ body.still * {
   height: 100%;
   transform-origin: left;
   background: linear-gradient(90deg,#e43c42,#ff967b);
+}
+.enemy-meter em {
+  display: block;
+  position: absolute;
+  inset: 1px;
+  transform-origin: left;
+  opacity: .92;
+  mix-blend-mode: screen;
+  pointer-events: none;
 }
 .enemy-meter b {
   display: block;

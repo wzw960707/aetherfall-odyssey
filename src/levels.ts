@@ -336,7 +336,7 @@ export function randomSequence(seed: number) {
 }
 export function waveFor(seed: number, wave: number): Foe[] {
   const rng = randomSequence(seed + 997 * wave);
-  const roles: EnemyKind[] = ['stalker', 'sentinel', 'warden'];
+  const roles: EnemyKind[] = ['stalker', 'sentinel', 'warden', 'weaver', 'sniper', 'crawler', 'tempest'];
   const offset = rng() * Math.PI;
   const count = Math.min(8, wave + 2);
   const group = Array.from({ length: count }, (_, i) => {

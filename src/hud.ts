@@ -13,12 +13,14 @@ export const hudMarkup = `
   <div class="identity">${icon('feather')} 星守者 <small id="level-label"></small><span id="health-text"></span></div>
   <div class="bar"><i id="health-bar"></i></div>
   <div class="bar energy"><i id="stamina-bar"></i></div>
+  <div class="bar ultimate"><i id="ultimate-bar"></i></div>
+  <div class="combat-state"><span id="ultimate-text">以太爆发 0%</span><span id="parry-state"></span></div>
   <div class="tiny"><span id="stamina-text"></span><span id="wallet"></span></div>
 </div>
 <div id="compass-detail"></div>
 <div id="supply-belt" hidden><button data-input="Digit1" aria-label="应急修复液"></button><button data-input="Digit2" aria-label="以太震荡弹"></button></div>
 <div class="radar"><canvas width="300" height="300" id="mini-map"></canvas><div id="zone-name"></div></div>
-<div id="boss-hud"><div id="boss-name"></div><div class="bar"><i id="boss-bar"></i></div></div>
+<div id="boss-hud"><div id="boss-name"></div><div class="bar"><i id="boss-bar"></i></div><div class="bar stagger"><i id="boss-stagger-bar"></i></div><small id="boss-state"></small></div>
 <div id="inscription" role="status" hidden></div>
 <div id="marker" aria-hidden="true"></div><button id="interact" hidden></button><div id="combo"></div>
 <div id="move-stick" aria-label="拖动摇杆移动"><i></i></div>
@@ -27,7 +29,7 @@ export const hudMarkup = `
   const key = ['KeyQ','KeyF','KeyR','ShiftLeft','Space','Tab'][i];
   const tag = touch ? 'button' : 'div';
   return `<${tag} class="skill" id="ability-${keys[i] ?? key}" ${touch ? `data-input="${key}" aria-label="${label}"` : ''}>${icon(symbol)}<span>${touch ? '' : labels[i] ?? ''}</span><small>${label}</small></${tag}>`;
-}).join('')}</div>
+}).join('')}<button class="skill combat-skill" id="ability-c" data-input="KeyC" aria-label="精准格挡">${icon('target')}<span>C</span><small>格挡</small></button><button class="skill combat-skill" id="ability-x" data-input="KeyX" aria-label="以太爆发">${icon('sun')}<span>X</span><small>爆发</small></button></div>
 <div class="objective"><small id="objective-progress"></small><strong id="objective-title"></strong><div id="objective-hint"></div><div id="buffs" hidden></div></div>
 <div id="tips">${touch ? '左侧摇杆移动 · 滑动画面转向 · 双指缩放' : 'WASD 移动　·　空格 跳跃　·　点击锁定视角　·　Esc 暂停'}</div>
 <button id="pause-btn" aria-label="暂停">${icon('pause')}</button>`;
@@ -135,7 +137,7 @@ function threats(g:AetherfallGame,project:Project) {
     if(!indicators[i]) {
       const el=document.createElement('span');
       el.setAttribute('aria-hidden','true');
-      el.innerHTML='<i></i><b></b>';
+      el.innerHTML='<i></i><em></em><b></b>';
       id('hud').append(el);
       indicators.push(el);
     }
@@ -161,8 +163,9 @@ function threats(g:AetherfallGame,project:Project) {
       el.style.top=y+'px';
       el.style.transform='translate(-50%,-50%)';
       el.querySelector('i')!.style.transform='scaleX('+foe.hp/foe.maxHp+')';
+      el.querySelector('em')!.style.transform='scaleX('+foe.stagger/foe.maxStagger+')';
       el.querySelector('b')!.textContent=[
-        foe.stun?'✦ 晕':'',foe.broken?'◇ 破':'',foe.burn?'♨':'',g.protectedByOre(foe)?'◈ 盾':'',
+        foe.stun?'✦ 晕':'',foe.broken?'◇ 破':'',foe.grounded?'▼ 坠':'',foe.burn?'♨':'',foe.shielded||g.protectedByOre(foe)?'◈ 盾':'',
       ].filter(Boolean).join(' ');
     }
   }
@@ -174,6 +177,9 @@ export function updateHud(g: AetherfallGame, project: Project) {
   set('health-text', Math.ceil(g.health) + ' / ' + g.maxHealth);
   bar('health', g.health / g.maxHealth);
   bar('stamina', g.stamina / 100);
+  bar('ultimate', g.ultimatePercent / 100);
+  set('ultimate-text', '以太爆发 ' + Math.floor(g.ultimatePercent) + '%' + (g.ultimateCooldown ? ' · 冷却' : ''));
+  set('parry-state', g.parryActive ? '精准格挡窗口' : g.plunging ? '俯冲中 · 落地冲击波' : 'C / V 格挡　F 空中俯冲');
   set('stamina-text', g.glideWarning?'动能即将耗尽':g.updraft?'上升气流':'动能 ' + Math.floor(g.stamina));
   id('stamina-text').classList.toggle('warning',g.glideWarning);
   const belt=id('supply-belt');
@@ -218,6 +224,8 @@ export function updateHud(g: AetherfallGame, project: Project) {
         (boss.transition ? '　转阶段' : ''),
     );
     bar('boss', boss.hp / boss.maxHp);
+    bar('boss-stagger', boss.stagger / boss.maxStagger);
+    set('boss-state', boss.stun ? '✦ 失衡' : boss.broken ? '◇ 破甲' : '韧性 ' + Math.ceil(boss.stagger) + '/' + boss.maxStagger);
   }
   const prompt = g.prompt;
   const interact = id('interact');
@@ -269,6 +277,13 @@ export function updateHud(g: AetherfallGame, project: Project) {
     el.querySelector('span')!.textContent =
       i === 1 && g.charge ? Math.round((g.charge / 0.9) * 100) + '%' : t > 0 ? t.toFixed(1) : touch ? '' : labels[i];
   });
+  const guard = id('ability-c');
+  guard.classList.toggle('cooling', g.guardCooldown > 0);
+  guard.classList.toggle('held', g.parryActive);
+  guard.querySelector('span')!.textContent = g.guardCooldown > 0 ? g.guardCooldown.toFixed(1) : touch ? '' : 'C';
+  const burst = id('ability-x');
+  burst.classList.toggle('cooling', !g.ultimateReady);
+  burst.querySelector('span')!.textContent = g.ultimateCooldown ? g.ultimateCooldown.toFixed(1) : touch ? '' : 'X';
   map(g, o.pos);
   threats(g,project);
 }

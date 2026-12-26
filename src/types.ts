@@ -1,5 +1,5 @@
 export type LevelId = 'sky' | 'crystal' | 'ember';
-export type EnemyKind = 'sentinel' | 'stalker' | 'warden' | 'boss';
+export type EnemyKind = 'sentinel' | 'stalker' | 'warden' | 'weaver' | 'sniper' | 'crawler' | 'tempest' | 'boss';
 export type ArchiveId = EnemyKind | 'phantom' | 'colossus';
 export type Mode = 'story' | 'daily' | 'veteran' | 'tower' | 'rush';
 export type Supply = 'heal' | 'shock';

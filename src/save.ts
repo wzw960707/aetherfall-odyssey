@@ -6,7 +6,7 @@ export const MAX_RANK = 5;
 // Each loaded profile can replace only the snapshot it last read or wrote.
 const snapshots = new WeakMap<SaveData, string | null>();
 const ids = ['sky', 'crystal', 'ember'] as const;
-const kinds = ['sentinel', 'stalker', 'warden', 'boss', 'phantom', 'colossus'] as const;
+const kinds = ['sentinel', 'stalker', 'warden', 'weaver', 'sniper', 'crawler', 'tempest', 'boss', 'phantom', 'colossus'] as const;
 const defaults: SaveData = {
   version: 1,
   shards: 0,

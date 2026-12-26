@@ -6,6 +6,7 @@ import {
   contains,
   dist,
   distance,
+  floorBelow,
   layout,
   LEVELS,
   point,
@@ -47,9 +48,15 @@ export type Effect =
   | 'wind'
   | 'lava'
   | 'roar'
-  | 'warning';
+  | 'warning'
+  | 'guard'
+  | 'parry'
+  | 'plunge'
+  | 'ultimate';
+// Combat presentation events kept explicit so HUD, audio and view layers can
+// react without reaching into simulation state.
 export type Event = { effect: Effect; at: Point; value?: number };
-export type Bolt = Point & { v: Point; origin?: Point; life: number; friendly: boolean; damage: number; ignore?: Enemy; delay?: number };
+export type Bolt = Point & { v: Point; origin?: Point; life: number; friendly: boolean; damage: number; ignore?: Enemy; delay?: number; piercing?: boolean };
 export type Hazard = Point & {
   radius: number;
   remaining: number;
@@ -89,6 +96,16 @@ export class AetherfallGame {
   updraft = false;
   private windFlight = false;
   glideWarning = false;
+  /** Precision guard starts a short pre-impact window. */
+  guardTimer = 0;
+  guardCooldown = 0;
+  guarding = false;
+  parries = 0;
+  /** Aether Burst charge is shared by attacks, armor breaks and perfect timing. */
+  ultimateCharge = 0;
+  ultimateCooldown = 0;
+  plunging = false;
+  private plungeLanding = false;
   guide = 0;
   airborneHold = 0;
   private gateOpen = false;
@@ -194,6 +211,15 @@ export class AetherfallGame {
   }
   get maxHealth() {
     return this.attributes.maxHealth;
+  }
+  get ultimateReady() {
+    return this.ultimateCharge >= 100 && this.ultimateCooldown <= 0;
+  }
+  get ultimatePercent() {
+    return clamp(this.ultimateCharge, 0, 100);
+  }
+  get parryActive() {
+    return this.guardTimer > 0;
   }
   get boss() {
     return this.enemies.find((e) => e.kind === 'boss' && !e.dead);
@@ -599,10 +625,21 @@ export class AetherfallGame {
         this.dash();
         break;
       case 'KeyF':
-        if (!this.heavyCooldown && (this.overload || this.stamina >= 18)) this.charge = 0.001;
+        if (!this.ground) {
+          this.startPlunge();
+        } else if (!this.heavyCooldown && (this.overload || this.stamina >= 18)) this.charge = 0.001;
         break;
       case 'KeyR':
         this.queue('R');
+        break;
+      case 'KeyC':
+      case 'KeyV':
+      case 'Mouse2':
+        this.guard();
+        break;
+      case 'KeyX':
+      case 'KeyG':
+        this.triggerUltimate();
         break;
       case 'Mouse0':
       case 'KeyQ':
@@ -618,8 +655,114 @@ export class AetherfallGame {
   }
   release(key: string, cancelled = false) {
     if (cancelled && key === 'KeyF') this.charge = 0;
-    if (key === 'KeyF' && this.charge && !this.paused && !this.finished) this.queue('F');
+    if (key === 'KeyF' && this.charge && !this.plunging && !this.paused && !this.finished) this.queue('F');
+    if (key === 'KeyC' || key === 'KeyV' || key === 'Mouse2') this.guarding = false;
     this.keys.delete(key);
+  }
+  private guard() {
+    if (this.guardCooldown > 0 || this.plunging) return;
+    this.guardTimer = .2;
+    this.guarding = true;
+    this.guardCooldown = .28;
+    this.emit('guard');
+  }
+  /** Public entry point for deterministic tests and accessibility controls. */
+  precisionParry(from?: Enemy) {
+    if (this.guardTimer <= 0) return false;
+    const source = from ?? this.enemies.find(e => !e.dead && e.action && dist(e, this.player) < 3.4);
+    if (!source) return false;
+    const melee = source.action?.kind === 'lunge' || source.action?.kind === 'slam' ||
+      source.action?.kind === 'quake' || source.action?.kind === 'crawlerPulse';
+    if (!melee) return false;
+    source.action = null;
+    source.stagger = 0;
+    source.broken = Math.max(source.broken, 4);
+    source.stun = Math.max(source.stun, 1.35);
+    source.cooldown = 1.6;
+    this.parries++;
+    this.guardTimer = 0;
+    this.guarding = false;
+    this.ultimateCharge = Math.min(100, this.ultimateCharge + 24);
+    this.emit('parry', this.player, 24);
+    this.emit('armorBreak', source, 1);
+    for (const foe of this.livingTargets) {
+      if (foe === source || dist(foe, this.player) > 6 || foe.transition) continue;
+      foe.stagger = Math.max(0, foe.stagger - 42);
+      foe.broken = Math.max(foe.broken, 3);
+      foe.stun = Math.max(foe.stun, .75);
+      foe.action = null;
+      this.emit('armorBreak', foe, 1);
+    }
+    this.notice('精准格挡 · 反制破甲');
+    return true;
+  }
+  private startPlunge() {
+    if (this.plunging || this.ground) return;
+    this.plunging = this.plungeLanding = true;
+    this.charge = 0;
+    this.actionBuffer = 0;
+    this.attackCooldown = .16;
+    this.gliding = false;
+    this.velocity.y = -25;
+    this.emit('plunge', this.player, 1);
+  }
+  private plungeShockwave() {
+    const at = point(this.player.x, this.player.y, this.player.z);
+    const radius = 5.2;
+    this.emit('plunge', at, radius);
+    for (const foe of this.livingTargets) {
+      if (foe.transition || dist(foe, at) > radius) continue;
+      this.strike(foe, 32, true, 'fire', point(foe.x - at.x, 0, foe.z - at.z));
+      foe.broken = Math.max(foe.broken, 3.5);
+      foe.stun = Math.max(foe.stun, .8);
+    }
+    for (const node of this.world.nodes) {
+      if (node.kind !== 'plate' && node.hp && dist(node, at) <= radius) {
+        node.hp = 0;
+        this.activate(node);
+      }
+    }
+    this.smashCover(at, radius);
+  }
+  /** Trigger the equipped relic's Aether Burst. */
+  triggerUltimate() {
+    if (!this.ultimateReady) return false;
+    const relic = this.save.equipped[0];
+    this.ultimateCharge = 0;
+    this.ultimateCooldown = 3;
+    const targets = this.livingTargets.filter(e => dist(e, this.player) <= 11 && !e.transition);
+    this.emit('ultimate', this.player, relic === 'sky' ? 1 : relic === 'crystal' ? 2 : relic === 'ember' ? 3 : 0);
+    if (relic === 'sky') {
+      this.emit('wind', this.player, 11);
+      for (const foe of targets) {
+        const d = Math.max(.1, dist(foe, this.player));
+        foe.knockback.x = (this.player.x - foe.x) / d * 8;
+        foe.knockback.z = (this.player.z - foe.z) / d * 8;
+        foe.stun = Math.max(foe.stun, .35);
+        for (let i = 0; i < 3; i++) this.strike(foe, 13, false, 'fire');
+      }
+    } else if (relic === 'crystal') {
+      const shots = targets.length ? targets : [undefined];
+      for (const foe of shots.slice(0, 6)) {
+        const goal = foe ? point(foe.x, foe.y + 1, foe.z) : point(this.player.x, this.player.y + 1, this.player.z - 8);
+        this.shoot(point(this.player.x, this.player.y + 1, this.player.z), goal, 38, true, 18);
+      }
+    } else if (relic === 'ember') {
+      this.pulse(this.player, 9, true);
+      for (const foe of targets) foe.burn = Math.max(foe.burn, 5);
+    } else {
+      this.pulse(this.player, 8);
+      for (const foe of targets) {
+        foe.stagger = 0;
+        foe.broken = Math.max(foe.broken, 3);
+      }
+    }
+    this.notice(relic === 'sky' ? '以太爆发 · 旋风牵引' : relic === 'crystal' ? '以太爆发 · 陨星齐射' : relic === 'ember' ? '以太爆发 · 太阳新星' : '以太爆发 · 星爆');
+    return true;
+  }
+  /** Shared damage hook for archetype reactions and external combat tools. */
+  damageEnemy(enemy: Enemy, amount: number, source?: Point) {
+    this.strike(enemy, amount, false, 'fire', source);
   }
   private queue(type: 'Q' | 'F' | 'R') {
     if (this.attackType === 'F' && this.actionBuffer) return;
@@ -780,7 +923,7 @@ export class AetherfallGame {
       (e) =>
         !e.dead &&
         dist(p, e) < range + (e.kind === 'boss' ? 0.8 : 0) &&
-        (ranged || Math.abs(e.y - p.y) < 2.1),
+        (ranged || e.kind === 'tempest' || Math.abs(e.y - p.y) < 2.1),
     );
     const aim =
       this.target && available.includes(this.target)
@@ -846,6 +989,7 @@ export class AetherfallGame {
     if (e.dead || e.transition > 0) return;
     e.revealed=3;
     if(this.protectedByOre(e))damage=Math.ceil(damage*0.6);
+    if(e.shielded)damage=Math.ceil(damage*.58);
     if(e.broken)damage=Math.round(damage*1.2);
     if (e.kind === 'warden' && !e.broken && !e.stun && !heavy && source!=='fire' && Math.cos(angle(e, this.player) - e.facing) > 0.1) {
       damage = Math.ceil(damage * 0.45);
@@ -859,6 +1003,32 @@ export class AetherfallGame {
       this.emit('armorBreak', e, this.attackPower);
       this.notice('重卫破甲');
     }
+    if (heavy && e.kind === 'crawler') {
+      e.crawlerLaunched = true;
+      e.stun = Math.max(e.stun, .55);
+      // Keep its countdown alive so the launched pulse detonates against foes.
+      if (!e.action) e.cooldown = .4;
+    }
+    if (e.kind === 'tempest' && source === 'shot') {
+      e.grounded = 2;
+      e.stun = Math.max(e.stun, 2);
+      e.y = floorBelow(this.world.floors, e)?.y ?? this.ground?.y ?? e.y;
+      e.action = null;
+      e.aiState = 'grounded';
+      this.emit('armorBreak', e, 2);
+      this.notice('风暴飞灵坠地 · 破绽出现');
+    }
+    const poiseDamage = heavy ? damage * 1.35 : source === 'shot' ? damage * .72 : damage * .9;
+    e.stagger = Math.max(0, e.stagger - poiseDamage);
+    if (!e.stagger && !e.dead) {
+      e.stun = Math.max(e.stun, heavy ? 1.15 : .72);
+      e.broken = Math.max(e.broken, heavy ? 2.4 : 1.6);
+      if (!(e.kind === 'crawler' && e.crawlerLaunched && e.action?.kind === 'crawlerPulse')) e.action = null;
+      e.aiState = 'staggered';
+      e.stagger = Math.max(0, e.maxStagger * .18);
+      this.emit('armorBreak', e, poiseDamage);
+      this.ultimateCharge = Math.min(100, this.ultimateCharge + 12);
+    }
     const boss = e.kind === 'boss';
     const floor = boss ? Math.round(((3 - e.phase) * e.maxHp) / 3) : e.guardian && e.phase===1 ? Math.floor(e.maxHp/2) : 0;
     const dealt = Math.min(e.hp - floor, damage);
@@ -871,6 +1041,7 @@ export class AetherfallGame {
     this.save.bestCombo = Math.max(this.peak, this.save.bestCombo);
     if (this.combo >= 8) this.earn('chain');
     this.score += dealt * 2 + this.combo * 3;
+    this.ultimateCharge = Math.min(100, this.ultimateCharge + (heavy ? 12 : source === 'shot' ? 7 : 8));
     this.dirty = true;
     this.hitStop = heavy ? 0.085 : 0.045;
     // Ricochets and fast projectiles can strike from behind the target.
@@ -914,6 +1085,9 @@ export class AetherfallGame {
   }
   hurt(damage: number, from?: Point) {
     if (this.paused || this.finished || damage <= 0) return;
+    if (this.guardTimer > 0 && from && this.enemies.includes(from as Enemy)) {
+      if (this.precisionParry(from as Enemy)) return;
+    }
     if (this.invulnerable > 0) {
       if (this.evadeTimer > 0) {
         this.evadeTimer = 0;
@@ -922,6 +1096,7 @@ export class AetherfallGame {
         this.perfectTime = .36;
         this.emit('perfect');
         this.dodges++;
+        this.ultimateCharge = Math.min(100, this.ultimateCharge + 18);
         this.dirty=true;
         if(this.save.equipped.includes('ember')) this.pulse(this.player,5,true);
         this.earn('dodge');
@@ -966,6 +1141,9 @@ export class AetherfallGame {
     this.attackCooldown = this.heavyCooldown = this.projectileCooldown = this.dashCooldown = 0;
     this.lastAttack = -5;
     this.attackPower = this.hurtFlash = this.perfectTime = 0;
+    this.guardTimer = this.guardCooldown = 0;
+    this.guarding = false;
+    this.plunging = this.plungeLanding = false;
     this.gliding = this.glideWarning = this.updraft = this.windFlight = false;
     this.airborneHold=0;
     this.target = null;
@@ -1067,7 +1245,7 @@ export class AetherfallGame {
       const delta = angle(p, this.target) - this.yaw;
       this.yaw += Math.atan2(Math.sin(delta), Math.cos(delta)) * (1 - Math.exp(-10 * dt));
     } else {
-      this.yaw += (Number(this.keys.has('KeyC')) - Number(this.keys.has('KeyZ'))) * dt * 2.35;
+      this.yaw += -Number(this.keys.has('KeyZ')) * dt * 2.35;
     }
     if (this.dashTimer) this.gateApproach = undefined;
     else {
@@ -1202,6 +1380,11 @@ export class AetherfallGame {
       this.notice('安全点已记录');
     }
     this.ground = ground;
+    if (ground && this.plungeLanding) {
+      this.plungeLanding = false;
+      this.plunging = false;
+      this.plungeShockwave();
+    }
     if (ground) {
       const pad = this.world.pads.find(s=>dist(p,s)<=s.radius && Math.abs(p.y-s.y)<.1);
       if (pad && pad!==this.lastPad) {
@@ -1403,6 +1586,9 @@ export class AetherfallGame {
       'attackCooldown',
       'dashTimer',
       'dashCooldown',
+      'guardTimer',
+      'guardCooldown',
+      'ultimateCooldown',
       'projectileCooldown',
       'heavyCooldown',
       'evadeTimer',
@@ -1414,6 +1600,7 @@ export class AetherfallGame {
       this[timer] = stepDown(this[timer], dt);
     }
     if (!this.comboTimer) this.combo = 0;
+    if (!this.guardTimer) this.guarding = false;
     if (!this.actionBuffer && !this.keys.has('KeyF')) this.charge = 0;
     if (!this.aliveEnemies && !this.finished) {
       if (this.mode==='tower' && !this.station) this.clearFloor();

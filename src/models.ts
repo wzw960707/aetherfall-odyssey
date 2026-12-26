@@ -12,7 +12,7 @@ export const MODEL_ANIMATION_NAMES = [
   'Idle', 'Run', 'Jump', 'Glide', 'Attack1', 'Attack2', 'Attack3', 'Heavy', 'Dash', 'Hit', 'Death',
 ] as const;
 export type ModelAnimationName = typeof MODEL_ANIMATION_NAMES[number];
-const roles = ['warden', 'ash', 'phantom', 'colossus'] as const;
+const roles = ['warden', 'ash', 'phantom', 'colossus', 'weaver', 'sniper', 'crawler', 'tempest'] as const;
 export type ModelRole = typeof roles[number];
 export type ModelManifest = Partial<Record<ModelRole, string>>;
 
@@ -119,6 +119,10 @@ function animationName(g: AetherfallGame, enemy?: Enemy): ModelAnimationName {
     if (kind === 'slam' || kind === 'quake') return 'Heavy';
     if (kind === 'fan' || kind === 'prism') return 'Attack2';
     if (kind === 'meteor') return 'Attack3';
+    if (kind === 'weave') return 'Attack1';
+    if (kind === 'sniper') return 'Attack3';
+    if (kind === 'crawlerPulse') return 'Heavy';
+    if (kind === 'windBlade') return 'Attack2';
     if (kind) return 'Attack1';
     return enemy.alert && !enemy.stun && !enemy.transition ? 'Run' : 'Idle';
   }
@@ -584,12 +588,12 @@ export function warden(scene:T.Object3D){
 
 function constructGeneric(scene:T.Object3D,e:Enemy){
   const root=group(scene),body=group(root,0,1,0),shell=group(body);
-  const heavy=e.kind==='warden',ranged=e.kind==='sentinel';
-  const hue=e.guardian?0xffdb4a:heavy?0xffb430:ranged?0xff308e:0xff482f;
+  const heavy=e.kind==='warden',ranged=e.kind==='sentinel'||e.kind==='sniper', support=e.kind==='weaver', aerial=e.kind==='tempest';
+  const hue=e.guardian?0xffdb4a:support?0x61efff:aerial?0x9b8cff:e.kind==='crawler'?0xffa43b:heavy?0xffb430:ranged?0xff308e:0xff482f;
   const armor=surface('metal',0x493358),edge=surface('gold',heavy?0xffde99:0xe2b4cd);
   const core=radiance(hue,4),iris=radiance(0xffefbf,4);
   const mineral=gem(hue,1.25);
-  const size=e.guardian?1.48:heavy?1.23:ranged?.92:.81;
+  const size=e.guardian?1.48:heavy?1.23:support?1.05:aerial?1.02:e.kind==='crawler'?.72:ranged?.92:.81;
   body.scale.setScalar(size);
   body.name='construct-'+e.kind;
   part(shell,lathe([[.01,-.77],[.245,-.45],[.414,-.31],[.471,.14],[.443,.37],[.219,.6],[0,.637]],12),armor);
@@ -659,7 +663,7 @@ function constructGeneric(scene:T.Object3D,e:Enemy){
   return enemyPresentation(scene,root,body,e.kind,size,core,armor,hue,(g,foe,t)=>{
     rotor.rotation.z=g.elapsed*(foe.action?5:1.43);
     fins.rotation.y=g.elapsed*.78;
-    fins.position.y=.081*Math.sin(t*1.51);
+    fins.position.y=.081*Math.sin(t*1.51)+(aerial?.22:0);
     fins.scale.setScalar((foe.action?.kind==='slam'?1.39:1)+foe.flash*1.76);
     mineral.emissiveIntensity=1.27+.42*Math.sin(t)+foe.flash*15;
     arms.forEach((arm, i) => {
@@ -705,12 +709,20 @@ function enemyPresentation(
     part(prism, 'ring', radiance(0x53ebff, 3.1), 0, 0, 0, .53);
     return prism;
   }) : [];
+  const aura = kind === 'weaver' ? flat(root, 'ring', radiance(0x68eaff, 2.8, .52), 0, .08, 0, size * 1.25) : undefined;
+  const laser = kind === 'sniper' ? part(root, 'box', radiance(0xff3b4d, 4.2, .85), 0, .72, -1, .045, .045, 1) : undefined;
+  const pulse = kind === 'crawler' ? flat(root, 'ring', radiance(0xff9d42, 2.6, .58), 0, .07, 0, 1) : undefined;
+  const air = kind === 'tempest' ? flat(root, 'ring', radiance(0x91ddff, 2.2, .52), 0, .02, 0, size * 1.15) : undefined;
   return controller((g, target, _dt, replacement) => {
     const foe = typeof target === 'object' ? target : undefined;
     for (const object of paths) object.visible = false;
     for (const object of mirrorFX) object.visible = false;
     if (quake) quake.visible = false;
     for (const ray of fan) ray.visible = false;
+    if (aura) aura.visible = false;
+    if (laser) laser.visible = false;
+    if (pulse) pulse.visible = false;
+    if (air) air.visible = false;
     root.visible = !!foe && !foe.dead && !g.dormant(foe);
     warn.visible = line.visible = false;
     if (!foe || !root.visible) return;
@@ -719,8 +731,20 @@ function enemyPresentation(
     root.rotation.y = -foe.facing;
     contact.visible = g.world.floors.some(f => contains(f, foe) && Math.abs(foe.y - f.y) < .12);
     protection.visible = g.protectedByOre(foe);
+    if (aura) {
+      aura.visible = !!foe.shielded || foe.action?.kind === 'weave';
+      aura.scale.setScalar(1 + .08 * Math.sin(t * 2));
+    }
+    if (air) {
+      air.visible = foe.kind === 'tempest';
+      air.rotation.y = t;
+    }
     body.visible = !replacement;
     const progress = foe.action ? 1 - foe.action.time / foe.action.duration : 0;
+    if (pulse && foe.action?.kind === 'crawlerPulse') {
+      pulse.visible = true;
+      pulse.scale.setScalar(.4 + .6 * progress);
+    }
     if (!replacement) {
       body.position.y = size * (1.01 + Math.sin(t) * (giant ? .024 : .064)) + (phantom ? .25 : giant ? .2 : 0);
       body.rotation.set(0, 0, foe.stun ? .7 : Math.sin(t) * (giant ? .012 : .035));
@@ -777,6 +801,12 @@ function enemyPresentation(
         }
       }
     }
+    if (pattern === 'sniper' && laser) {
+      laser.visible = true;
+      laser.scale.z = Math.max(.5, foe.action.radius) * (.25 + .75 * progress);
+      laser.position.set(0, .72, -laser.scale.z / 2);
+    }
+    if (pattern === 'weave' && aura) aura.visible = true;
   }, root);
 }
 

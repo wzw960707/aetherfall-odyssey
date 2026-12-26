@@ -37,7 +37,11 @@ let last = 0,
   hideMessage = 0;
 let error = '',
   locked = false,
-  drag = false;
+  drag = false,
+  rightDown = false,
+  rightMoved = false,
+  rightX = 0,
+  rightY = 0;
 let previousFocus: HTMLElement | null = null;
 function notify(text: string) {
   message.textContent = document.body.classList.contains('touch')?text.replace('[F] ',''):text;
@@ -402,6 +406,10 @@ const inputs = [
   'KeyR',
   'KeyZ',
   'KeyC',
+  'KeyV',
+  'KeyX',
+  'KeyG',
+  'Mouse2',
   'Tab',
 ];
 window.addEventListener('keydown', (e) => {
@@ -448,7 +456,12 @@ function syncPointerLock() {
 canvas.addEventListener('mousedown', (e) => {
   if (!active()) return;
   if (e.button === 2) {
+    e.preventDefault();
     drag = true;
+    rightDown = true;
+    rightMoved = false;
+    rightX = e.clientX;
+    rightY = e.clientY;
     return;
   }
   if (e.button !== 0) return;
@@ -470,11 +483,20 @@ canvas.addEventListener('mousedown', (e) => {
   }
 });
 window.addEventListener('mouseup', (e) => {
-  if (e.button === 2) drag = false;
+  if (e.button === 2) {
+    if (rightDown && !rightMoved && active()) {
+      game!.press('Mouse2');
+      game!.release('Mouse2');
+      completedByInput();
+    }
+    rightDown = false;
+    drag = false;
+  }
   if (e.button === 0 && active()) game!.release('Mouse0');
 });
 document.addEventListener('pointerlockchange', syncPointerLock);
 window.addEventListener('mousemove', (e) => {
+  if (rightDown && Math.hypot(e.clientX - rightX, e.clientY - rightY) > 5) rightMoved = true;
   if (!(drag || document.pointerLockElement === canvas) || !active() || !game) return;
   const s = save.settings.sensitivity * 0.00235;
   if (!game.target) game.yaw += e.movementX * s;
@@ -487,6 +509,7 @@ canvas.addEventListener(
   },
   { passive: true },
 );
+canvas.addEventListener('contextmenu', e => e.preventDefault());
 function inactive() {
   if (active()) openPanel('pause');
   audio.suspend();

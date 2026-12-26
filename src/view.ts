@@ -290,7 +290,8 @@ export class View {
     const counts = new Map<string, number>();
     const used = new Set<string>();
     for (const e of g.enemies) {
-      const role = e.kind === 'boss' ? e.bossType ?? 'ash' : undefined;
+      const role = e.kind === 'boss' ? e.bossType ?? 'ash' :
+        (e.kind === 'weaver' || e.kind === 'sniper' || e.kind === 'crawler' || e.kind === 'tempest' ? e.kind : undefined);
       const slot = e.guardian ? 'guard' : role ?? e.kind;
       const n = counts.get(slot) ?? 0, key = slot + n;
       counts.set(slot, n + 1);

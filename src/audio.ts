@@ -26,6 +26,10 @@ const sounds: Record<Effect | 'menu', [number, number, OscillatorType, number]> 
   wind: [420, 0.6, 'sine', 0.11],
   lava: [96, .13, 'sine', .12],
   roar: [72, .86, 'sawtooth', .17],
+  guard: [420, .12, 'triangle', .11],
+  parry: [1180, .3, 'sine', .2],
+  plunge: [74, .35, 'sawtooth', .18],
+  ultimate: [540, .7, 'sine', .22],
 };
 export class AudioDirector {
   private ctx?: AudioContext;

@@ -1390,3 +1390,100 @@ nav button:not(.primary) {height:clamp(36px,5.55vh,64px)}
   border-block: 1px solid #edd794ac;
   background: linear-gradient(90deg, transparent, #0b192cf5 9%, #0b192cf5 91%, transparent);
 }
+
+/* World-space prompts stay readable over the sky and high-bloom cores. */
+.world-tag {
+  position:absolute;
+  transform:translate(-50%,-100%);
+  color:#fff2cf;
+  border-bottom:1px solid #ffd388cc;
+  background:linear-gradient(90deg,transparent,#071a31de 12% 88%,transparent);
+  padding:4px 18px;
+  font-weight:600;
+  font-size:clamp(11px,1.1vw,15px);
+  white-space:nowrap;
+  letter-spacing:.09em;
+}
+.world-tag::after {
+  content:'';
+  position:absolute;
+  left:calc(50% - 3px);
+  bottom:-4px;
+  width:6px;
+  height:6px;
+  background:#ffe099;
+  transform:rotate(45deg);
+}
+#hero-title.master,.duo {color:#ffe5a6}
+#hud #interact {
+  max-width:min(90%, 36em);
+  width:max-content;
+  line-height:1.6;
+  white-space:normal;
+}
+#interact[data-input] {color:#ffe4a4}
+#training {
+  display:grid;
+  gap:5px;
+  text-align:center;
+  top:calc(var(--pad) + 53px);
+  left:50%;
+  transform:translateX(-50%);
+  background:linear-gradient(90deg,transparent,#081b31ea 12% 88%,transparent);
+  min-width:220px;
+  color:var(--gold);
+  padding:8px 28px;
+  border-block:1px solid #fbd8918c;
+  font-variant-numeric:tabular-nums;
+}
+#dps {font:italic 700 24px Georgia,serif;color:#fff6db}
+#training-hit {letter-spacing:.04em;white-space:nowrap}
+#hud.cinematic > :not(#boss-intro,#pause-btn) {visibility:hidden}
+#hud.cinematic {background:linear-gradient(to bottom,#010512c9,transparent 17% 67%,#010512c9)}
+#boss-intro {
+  width:100%;
+  inset:auto 0 8%;
+  display:grid;
+  gap:7px;
+  text-align:center;
+  padding:15px 0;
+  background:linear-gradient(90deg,transparent,#120f20b8 35% 65%,transparent);
+  color:var(--ivory);
+  text-shadow:0 2px 9px #000;
+  letter-spacing:.16em;
+}
+#boss-intro small {letter-spacing:.5em;color:var(--gold)}
+#boss-intro strong {font-size:clamp(22px,3.6vw,40px);font-family:Title,serif}
+#boss-intro span {font-size:clamp(12px,1.4vw,17px);color:#ffe6b6}
+#boss-intro span::before,#boss-intro span::after {content:' — ';color:#f7c887}
+#overlay:has(#decision-screen) {
+  place-items:end center;
+  padding-bottom:3vh;
+  backdrop-filter:none;
+  background:linear-gradient(transparent 18%,#0411217d);
+}
+#decision-screen {
+  width:min(800px,94vw);
+  padding:18px 24px;
+  background:linear-gradient(135deg,#0c2438ea,#071424ef);
+}
+#decision-screen header {margin-bottom:8px}
+#decision-screen h2 {font-size:22px}
+#decision-screen p {margin:8px 0}
+#decision-screen .blessings {margin-top:10px}
+#decision-screen .blessings button {min-height:110px;padding:12px}
+#decision-screen .blessings small {white-space:normal;line-height:1.5;letter-spacing:.03em}
+@media (max-width:740px), (max-aspect-ratio:1/1) {
+  #training {top:calc(var(--top) + 218px);padding:4px 12px;gap:2px;min-width:190px}
+  #dps {font-size:18px}
+  #hud:has(#training:not([hidden])) #combo {top:calc(var(--top) + 279px)}
+  #decision-screen .blessings button {min-height:64px;padding:8px}
+  #decision-screen .blessings .icon {display:none}
+  #decision-screen {padding:12px 16px}
+  #hero-title.master {font-size:11px}
+  #hud:has(.master) #level-label {letter-spacing:0}
+}
+@media(max-height:490px) and (orientation:landscape) {
+  #training {top:45px;left:50%;min-width:169px;padding:5px 10px}
+  #dps {font-size:18px}
+}

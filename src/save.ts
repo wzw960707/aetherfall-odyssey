@@ -1,4 +1,4 @@
-import { blessings } from './progression';
+import { affixes, archiveIds, archonIds, blessings } from './progression';
 import type { Checkpoint, SaveData } from './types';
 
 export const KEY = 'aetherfall-save-v1';
@@ -6,7 +6,6 @@ export const MAX_RANK = 5;
 // Each loaded profile can replace only the snapshot it last read or wrote.
 const snapshots = new WeakMap<SaveData, string | null>();
 const ids = ['sky', 'crystal', 'ember'] as const;
-const kinds = ['sentinel', 'stalker', 'warden', 'weaver', 'sniper', 'crawler', 'tempest', 'boss', 'phantom', 'colossus'] as const;
 const defaults: SaveData = {
   version: 1,
   shards: 0,
@@ -23,6 +22,7 @@ const defaults: SaveData = {
   bestTimes: {},
   veteran: [],
   archives: [],
+  affixesSeen: [],
   blessingsSeen: [],
   blessingsTaken: [],
   achievements: [],
@@ -78,7 +78,7 @@ function parseCheckpoint(
     hits: count(input.hits),
     dodges: count(input.dodges),
     guards: input.guards === true,
-    camp: indices([input.camp])[0],
+    camp: Number.isInteger(input.camp) && input.camp! >= -1 && input.camp! < 64 ? input.camp : undefined,
     switches: Array.isArray(input.switches) ? indices(input.switches) : undefined,
     opened: indices(input.opened),
     broken: indices(input.broken),
@@ -114,7 +114,8 @@ export function loadSave(backup?: string): SaveData {
     };
     save.cleared = choices(data.cleared, ids);
     save.veteran = choices(data.veteran, ids);
-    save.archives = choices(data.archives, kinds);
+    save.archives = choices(data.archives, [...archiveIds,...archonIds]);
+    save.affixesSeen = choices(data.affixesSeen, Object.keys(affixes));
     const blessingIds=Object.keys(blessings);
     save.blessingsTaken=choices(data.blessingsTaken,blessingIds);
     const seen=choices(data.blessingsSeen,blessingIds);

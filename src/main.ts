@@ -4,7 +4,7 @@ import { AetherfallGame } from './game';
 import { clamp, LEVELS } from './levels';
 import { AudioDirector } from './audio';
 import { applyBackup, readBackup, dailySeed, ensureDaily, KEY, loadSave, resetSave, saveChangedElsewhere, saveGame } from './save';
-import { buy, equip, stock, medals, type Medal } from './progression';
+import { buy, equip, stock, medals, fullCollection, masterTitle, type Medal } from './progression';
 import { panorama } from './panorama';
 import { icon } from './icons';
 import { hudMarkup, updateHud, showDamage, clearDamage } from './hud';
@@ -67,7 +67,7 @@ function persist() {
 }
 function titleInfo() {
   ensureDaily(save);
-  byId('showcase').textContent=save.badges.filter(k=>Object.hasOwn(medals,k)).map(k=>'✦ '+medals[k as Medal][0]).join('　');
+  byId('showcase').textContent=(fullCollection(save)?'✧ '+masterTitle+'　':'')+save.badges.filter(k=>Object.hasOwn(medals,k)).map(k=>'✦ '+medals[k as Medal][0]).join('　');
   byId('daily-dot').hidden = save.daily.completed;
   const sound = byId('sound-btn');
   sound.innerHTML = icon(save.settings.muted ? 'muted' : 'speaker');
@@ -134,7 +134,7 @@ function close() {
   overlay.replaceChildren();
   overlay.hidden = true;
   menu.inert = hud.inert = false;
-  if (current === 'pause') resume();
+  if (current === 'pause' || (game?.mode==='hub' && (current==='map'||current==='upgrade'))) resume();
   else {
     home();
     if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
@@ -177,7 +177,11 @@ async function launch(index: number, mode: Mode = 'story', restore = false) {
     game = next;
     persist();
     resume();
-    if(game.decision)openPanel('decision');
+    if(game.modalDecision) {
+      view.render(game,0);
+      updateHud(game,view.project);
+      openPanel('decision');
+    }
     else if (document.hidden) openPanel('pause');
     if ((mode==='story'||mode==='veteran') && (restore || !document.body.classList.contains('touch')))
       notify((restore ? '已恢复 · ' : '') + game.level.name + '　·　' + game.objective.label);
@@ -215,17 +219,27 @@ function tick(now: number) {
   }
   if (game.dirty) persist();
   if (game.finished && !view.deathPlaying) {
-    openPanel('result');
+    showResult();
     return;
   }
   frame = requestAnimationFrame(tick);
 }
+function showResult() {
+  openPanel('result');
+  if(game?.starLog) notify(game.starLog);
+}
 function completedByInput() {
-  if(game?.decision){openPanel('decision');return;}
+  if (game?.hubPanel) {
+    const destination=game.hubPanel;
+    game.hubPanel=undefined;
+    openPanel(destination);
+    return;
+  }
+  if(game?.modalDecision){openPanel('decision');return;}
   if (!game?.finished) return;
   for (const event of game.events) audio.play(event.effect, event.value);
   game.events.length = 0;
-  openPanel('result');
+  showResult();
 }
 
 app.addEventListener('click', (e) => {
@@ -235,15 +249,19 @@ app.addEventListener('click', (e) => {
   audio.sound('menu');
   const { menu: next, index, mode, buy: key } = b.dataset;
   const {action, equip:relic, stock:item, badge}=b.dataset;
-  if(action && game?.decision) {
+  if(action && game?.modalDecision) {
     const revision=game.revision;
     if(!game.choose(action))return;
     persist();
-    if(game.revision!==revision)view!.load(game);
+    if(game.revision!==revision) {
+      view!.load(game);
+      view!.render(game,0);
+      updateHud(game,view!.project);
+    }
     if(game.finished) {
       stack.length=0;
       completedByInput();
-    } else if(game.decision) drawPanel();
+    } else if(game.modalDecision) drawPanel();
     else resume();
     return;
   }
@@ -287,7 +305,8 @@ app.addEventListener('click', (e) => {
   }
   switch (b.id) {
     case 'start-btn':
-      void launch(save.checkpoint?.index ?? save.level, 'story', !!save.checkpoint);
+      if (save.checkpoint) void launch(save.checkpoint.index,'story',true);
+      else void launch(0,'hub');
       break;
     case 'launch-daily':
       void launch(dailySeed() % 3, 'daily');
@@ -497,7 +516,7 @@ window.addEventListener('mouseup', (e) => {
 document.addEventListener('pointerlockchange', syncPointerLock);
 window.addEventListener('mousemove', (e) => {
   if (rightDown && Math.hypot(e.clientX - rightX, e.clientY - rightY) > 5) rightMoved = true;
-  if (!(drag || document.pointerLockElement === canvas) || !active() || !game) return;
+  if (!(drag || document.pointerLockElement === canvas) || !active() || !game || game.bossIntro) return;
   const s = save.settings.sensitivity * 0.00235;
   if (!game.target) game.yaw += e.movementX * s;
   game.pitch = clamp(game.pitch + e.movementY * s * (save.settings.invertY ? -1 : 1), 0.06, 1.1);
@@ -505,7 +524,7 @@ window.addEventListener('mousemove', (e) => {
 canvas.addEventListener(
   'wheel',
   (e) => {
-    if (active() && game) game.zoom = clamp(game.zoom + e.deltaY * 0.005, 3.4, 10);
+    if (active() && game && !game.bossIntro) game.zoom = clamp(game.zoom + e.deltaY * 0.005, 3.4, 10);
   },
   { passive: true },
 );

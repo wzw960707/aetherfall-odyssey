@@ -335,9 +335,41 @@ function trailMaterial(){
   });
 }
 
+// This lives on the presentation root, outside the replaceable armour, so
+// the same star crown follows procedural and optional skinned heroes.
+export function masterAura(root:T.Object3D) {
+  const aura=group(root);
+  aura.name='master-aura';
+  aura.visible=false;
+  const gold=radiance(0xffc252,2.3), star=radiance(0xfff6dc,3.3);
+  const crown=group(aura,0,2.17,0);
+  flat(crown,'ring',gold,0,0,0,.36);
+  for(let i=0;i<8;i++){
+    const a=Math.PI*i/4;
+    part(crown,'jewel',i%2?gold:star,.358*Math.cos(a),.035,.358*Math.sin(a),.027,i%2?.051:.099,.027);
+  }
+  fuse(crown);
+  const orbit=group(aura,0,.62,0);
+  for(let i=0;i<3;i++){
+    const arc=group(orbit);
+    arc.rotation.y=i*2*Math.PI/3;
+    part(arc,tube([[0,.4,.75],[.39,.1,.64],[.69,-.16,.28],[.7,-.33,-.13]],.012),gold);
+    part(arc,'jewel',star,0,.4,.75,.043,.11,.043);
+  }
+  fuse(orbit);
+  return (g:AetherfallGame,dying=false)=>{
+    aura.visible=g.hasMasterTitle && !dying;
+    if(!aura.visible)return;
+    crown.position.y=2.17+Math.sin(g.elapsed*2.1)*.041;
+    crown.rotation.y=g.elapsed*.46;
+    orbit.rotation.y=-g.elapsed*1.46;
+  };
+}
+
 export function warden(scene:T.Object3D){
   const root=group(scene),body=group(root,0,1,0);
   root.name='warden';
+  const showAura=masterAura(root);
   body.name='warden-armor';
   const steel=surface('metal',0x547ba1),dark=surface('metal',0x26354f),gold=surface('gold',0xffe7bd);
   const lining=surface('cloth',0x1b263f),leather=surface('cloth',0x4d2930);
@@ -492,6 +524,7 @@ export function warden(scene:T.Object3D){
     const support = typeof target === 'number' ? target : 0;
     place(root,g.player,support);root.rotation.y=-g.facing;
     body.visible = !replacement;
+    showAura(g,replacement?.dying);
     shield.visible=(g.invulnerable>0||g.shield)&&!replacement?.dying;
     shield.material.color.setHex(g.shield?0xffcb44:0x73eeff);
     const attack=g.attackTime/(g.attackDuration||1), progress=1-attack;
@@ -1018,7 +1051,64 @@ export function colossus(scene: T.Object3D, _e: Enemy): ModelController {
   });
 }
 
+function practiceDummy(scene:T.Object3D) {
+  const root=group(scene), body=group(root), spar=group(body,0,1.38,0);
+  body.name='training-dummy';
+  const iron=surface('metal',0x344359), wood=surface('rock',0xcb753b);
+  const rope=surface('cloth',0xfad895), target=surface('cloth',0xb93232);
+  const core=radiance(0xffaa44);
+  part(root,'pillar',iron,0,.12,0,.64,.24,.64);
+  part(body,'pillar',wood,0,.84,0,.146,1.49,.146);
+  part(body,'pillar',wood,0,1.14,0,.41,.83,.41);
+  part(body,'orb',wood,0,1.84,0,.314,.34,.314);
+  part(body,'pillar',iron,0,2.03,0,.395,.092,.395);
+  part(body,'orb',iron,0,2.02,0,.31,.195,.31);
+  for (const y of [.36,.45,.76,1.52,1.61])
+    part(body,'pillar',rope,0,y,0,y<.5?.172:.42,.073,y<.5?.172:.42);
+  for (let i=0;i<4;i++)part(body,'disc',i===3?core:i%2?target:rope,0,1.13,-.412-.012*i,.387-.092*i);
+  for(const side of [-1,1]) {
+    part(body,'bevel',iron,.145*side,1.865,-.273,.185,.063,.048).rotation.z=side*.14;
+    part(spar,'pillar',wood,.79*side,0,0,.098,1.14,.098).rotation.z=Math.PI/2;
+    part(spar,'pillar',target,1.2*side,0,0,.175,.39,.175).rotation.z=Math.PI/2;
+    for(let i=0;i<3;i++)part(spar,'pillar',rope,side*(.73+i*.075),0,0,.118,.043,.118).rotation.z=Math.PI/2;
+  }
+  fuse(spar);
+  return enemyPresentation(scene,root,body,'warden',1,core,wood,0xffac36,(_g,e,_t,progress)=>{
+    body.position.y=0;
+    body.rotation.set(-e.flash*1.6,0,e.stun?.12:0);
+    spar.rotation.y=-.7*progress+T.MathUtils.smoothstep(progress,.68,1)*2.18;
+  });
+}
+
+function mimic(scene:T.Object3D) {
+  const root=group(scene),body=group(root),box=group(body),lid=group(body,0,.04,.46);
+  body.name='construct-mimic';
+  const iron=surface('metal',0x4c354e),gold=surface('gold',0xe99545), fang=surface('rock',0xffe3ae);
+  const core=radiance(0xfc4383);
+  part(box,'bevel',iron,0,-.32,0,1.64,.52,1);
+  part(box,'bevel',core,0,-.057,0,1.36,.06,.81);
+  part(lid,'bevel',iron,0,.26,-.46,1.66,.5,1.03);
+  for(const s of [-1,1]) {
+    part(box,'trim',gold,s*.54,-.32,0,.14,.56,1.04);
+    part(lid,'trim',gold,s*.54,.26,-.46,.14,.53,1.07);
+    part(lid,'jewel',core,s*.27,.29,-.985,.146,.073,.07).rotation.z=s*.39;
+    for(const z of [-.32,.32]) part(box,'jewel',gold,s*.64,-.63,z,.125,.29,.125).rotation.z=.51*s;
+  }
+  for(let i=0;i<7;i++) {
+    part(box,'cone',fang,(i-3)*.206,.03,-.414,.087,.29,.084);
+    part(lid,'cone',fang,(i-3)*.214,-.16,-.89,.11,.38,.1).rotation.z=Math.PI;
+  }
+  fuse(box);fuse(lid);
+  return enemyPresentation(scene,root,body,'mimic',.9,core,iron,0xff50ab,(_g,e,t,progress)=>{
+    lid.rotation.x=-(.51+.13*Math.sin(2*t)+progress*.96);
+    body.position.y=.9+.084*Math.abs(Math.sin(3*t));
+    if(e.action?.kind==='lunge')body.rotation.x=.3*progress;
+  });
+}
+
 export function construct(scene: T.Object3D, e: Enemy): ModelController {
+  if (e.training) return practiceDummy(scene);
+  if (e.kind==='mimic') return mimic(scene);
   if (e.kind !== 'boss') return constructGeneric(scene, e);
   return ({ ash, phantom, colossus })[e.bossType ?? 'ash'](scene, e);
 }

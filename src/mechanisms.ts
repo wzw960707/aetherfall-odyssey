@@ -160,16 +160,24 @@ export function mechanisms(scene:T.Scene,g:AetherfallGame) {
     const shaft=group(root), rubble=group(root);
     shaft.name='cover-shaft';
     rubble.name='cover-rubble';
-    part(shaft,new T.CylinderGeometry(.81,c.radius,c.height,10),stone,0,c.height/2,0);
+    part(shaft,new T.CylinderGeometry(.78*c.radius,c.radius,c.height,10),stone,0,c.height/2,0);
     for(const y of [.28,.64,c.height-.61,c.height-.22]){
-      part(shaft,'pillar',y===.64?amber:gold,0,y,0,1.1,.135,1.1);
+      part(shaft,'pillar',y===.64?amber:gold,0,y,0,c.radius*1.06,.135,c.radius*1.06);
     }
     for(let j=0;j<6;j++){
       const rib=group(shaft);
       rib.rotation.y=j*tau/6;
-      part(rib,'jewel',metal,0,2.9,.91,.38,1.94,.12);
-      part(rib,'jewel',amber,0,3.1,1.02,.083,1.2,.04);
+      part(rib,'jewel',metal,0,c.height*.52,c.radius*.84,.38,c.height*.35,.12);
+      part(rib,'jewel',amber,0,c.height*.55,c.radius*.94,.083,c.height*.21,.04);
+      if(g.room==='elite') {
+        part(rib,'jewel',gold,0,c.height-.25,.82,.2,.66,.22).rotation.x=.38;
+        part(rib,'bevel',metal,0,.4,1,.5,.8,.5);
+      }
       part(rubble,'trim',stone,Math.cos(j)*.73,.14,Math.sin(j)*.73,.62,.4,.54).rotation.set(j*.24,j,.4);
+    }
+    if(g.room==='elite') {
+      part(shaft,'jewel',gem(0xff285a,2.3),0,c.height+.42,0,.45,.9,.45);
+      flat(shaft,'ring',gold,0,c.height+.45,0,.66);
     }
     fuse(shaft);
     fuse(rubble);

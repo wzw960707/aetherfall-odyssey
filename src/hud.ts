@@ -1,7 +1,7 @@
 import { icon } from './icons';
-import { rank, bossNames, affixes } from './progression';
+import { rank, bossNames, affixes, masterTitle, duos } from './progression';
 import { dist, ventCycle } from './levels';
-import type { AetherfallGame, Event } from './game';
+import { DPS_WINDOW, type AetherfallGame, type Event } from './game';
 import type { Point } from './types';
 const touch = navigator.maxTouchPoints > 0 || matchMedia('(any-pointer: coarse)').matches;
 document.body.classList.toggle('touch', touch);
@@ -10,7 +10,7 @@ const keys = ['q', 'f', 'r', 'shift'],
 export const hudMarkup = `
 <div id="damage-vignette"></div>
 <div class="vitals">
-  <div class="identity">${icon('feather')} 星守者 <small id="level-label"></small><span id="health-text"></span></div>
+  <div class="identity">${icon('feather')} <b id="hero-title">星守者</b> <small id="level-label"></small><span id="health-text"></span></div>
   <div class="bar"><i id="health-bar"></i></div>
   <div class="bar energy"><i id="stamina-bar"></i></div>
   <div class="bar ultimate"><i id="ultimate-bar"></i></div>
@@ -21,7 +21,9 @@ export const hudMarkup = `
 <div id="supply-belt" hidden><button data-input="Digit1" aria-label="应急修复液"></button><button data-input="Digit2" aria-label="以太震荡弹"></button></div>
 <div class="radar"><canvas width="300" height="300" id="mini-map"></canvas><div id="zone-name"></div></div>
 <div id="boss-hud"><div id="boss-name"></div><div class="bar"><i id="boss-bar"></i></div><div class="bar stagger"><i id="boss-stagger-bar"></i></div><small id="boss-state"></small></div>
-<div id="inscription" role="status" hidden></div>
+<div id="boss-intro" role="status" hidden><small>ARCHON</small><strong id="intro-name"></strong><span id="intro-subtitle"></span></div>
+<div id="training" hidden><strong id="dps"></strong><small id="training-hit"></small></div>
+<div id="inscription"  role="status" hidden></div>
 <div id="marker" aria-hidden="true"></div><button id="interact" hidden></button><div id="combo"></div>
 <div id="move-stick" aria-label="拖动摇杆移动"><i></i></div>
 <div class="hotkeys">${(['sword', 'gem', 'sun', 'bolt', 'jump', 'target'] as const).map((symbol, i) => {
@@ -74,7 +76,15 @@ function map(g: AetherfallGame, target: Point) {
     c.strokeStyle = '#b0d9eb8a';
     c.lineWidth = .23*unit;
     if(f.radius) {
-      c.beginPath();c.arc(f.x,f.z,f.radius,0,Math.PI*2);c.fill();c.stroke();
+      c.beginPath();
+      if(f.sides) {
+        for(let i=0;i<f.sides;i++){
+          const a=i*Math.PI*2/f.sides;
+          c.lineTo(f.x+f.radius*Math.cos(a),f.z+f.radius*Math.sin(a));
+        }
+        c.closePath();
+      } else c.arc(f.x,f.z,f.radius,0,Math.PI*2);
+      c.fill();c.stroke();
       continue;
     }
     c.fillRect(f.x - f.w / 2, f.z - f.d / 2, f.w, f.d);
@@ -101,7 +111,10 @@ function map(g: AetherfallGame, target: Point) {
     dot(vent,phase==='cooldown'?'#703f48':phase==='warning'?'#ff483d':'#ffac2c',vent.radius/unit);
   }
   for(const s of g.world.secrets)if(!s.opened && dist(s.chest,g.player)<14)dot(s.chest,'#ffd160',.94);
-  for (const e of g.livingTargets){dot(e, '#ff7962', e.kind === 'boss' ? 1.5 : 0.84);height(e);}
+  for (const l of g.world.landmarks) if (!l.used && !(l.kind==='well'&&g.ready)) {
+    dot(l,l.kind==='forge'?'#ff9754':l.kind==='offering'?'#ff5a9c':l.kind==='chest'?'#c394ff':'#8cfff3',1.04);
+  }
+  for (const e of g.livingTargets){dot(e, e.training?'#ffca72':'#ff7962', e.kind === 'boss' ? 1.5 : 0.84);height(e);}
   for (const item of g.world.items) if (!item.taken && item.kind === 'health') dot(item, '#67fcc2', 0.68);
   for (const node of g.world.nodes) if (node.hp) {
     dot(node, node.kind==='ore'?'#a7f8ef':'#f3ebdb', 0.75);
@@ -130,6 +143,7 @@ function threats(g:AetherfallGame,project:Project) {
   let i=0;
   const used: Array<[number,number]>=[];
   for (const foe of g.livingTargets) {
+    if (foe.training) continue;
     const pos=project(foe,foe.kind==='boss'?2.2:1.25);
     const off=Math.abs(pos.z)>1||Math.abs(pos.x)>1||Math.abs(pos.y)>1;
     if(off?!foe.action:foe.kind==='boss'||(!foe.revealed && !foe.stun && !foe.broken && !foe.burn &&
@@ -171,8 +185,59 @@ function threats(g:AetherfallGame,project:Project) {
   }
   for(;i<indicators.length;i++)indicators[i].hidden=true;
 }
+// Anchor labels to world positions, hiding them behind HUD panels or
+// the close-up interaction prompt. A small reusable pool spans room changes.
+const tags:HTMLElement[]=[];
+function landmarks(g:AetherfallGame,project:Project) {
+  let used=0;
+  const rects:DOMRect[]=[];
+  function label(p:Point,h:number,text:string) {
+    const pos=project(p,h);
+    if(Math.abs(pos.z)>1 || Math.abs(pos.x)>.91 || Math.abs(pos.y)>.91) return;
+    const x=(pos.x+1)*innerWidth/2,y=(1-pos.y)*innerHeight/2;
+    if (covered(x,y)) return;
+    if(!tags[used]) {
+      const el=document.createElement('span');
+      el.className='world-tag';
+      id('hud').append(el);
+      tags.push(el);
+    }
+    const el=tags[used++];
+    el.hidden=false;
+    if(el.textContent!==text)el.textContent=text;
+    el.style.left=x+'px';el.style.top=y+'px';
+    const r=el.getBoundingClientRect();
+    if(r.left<4 || r.right>innerWidth-4 || rects.some(b=>b.left<r.right && b.right>r.left &&
+        b.top<r.bottom && b.bottom>r.top)) el.hidden=true;
+    else rects.push(r);
+  }
+  if(g.dummy && dist(g.player,g.dummy)>3.2) label(g.dummy,2.75,'训练木偶');
+  for(const l of g.world.landmarks) {
+    if(l.used || l===g.nearbyLandmark || (l.kind==='well' && (g.ready||g.eventBranch)) ||
+       (g.room==='event' && g.eventBranch)) continue;
+    const height=l.kind==='offering'||l.kind==='chest'?5.55:l.kind==='well'?1:l.kind==='chart'?3.75:3.4;
+    label(l,height,g.landmarkName(l));
+  }
+  for(;used<tags.length;used++)tags[used].hidden=true;
+}
+
 export function updateHud(g: AetherfallGame, project: Project) {
   const o = g.objective;
+  set('hero-title',g.hasMasterTitle?masterTitle:'星守者');
+  id('hero-title').classList.toggle('master',g.hasMasterTitle);
+  const intro=g.bossIntro;
+  id('boss-intro').hidden=!intro;
+  id('hud').classList.toggle('cinematic',!!intro);
+  if(intro) {
+    set('intro-name',intro.name);
+    set('intro-subtitle',intro.subtitle);
+  }
+  const training=id('training');
+  training.hidden=!g.dummy || (dist(g.dummy,g.player)>4.2 && !g.lastTrainingHit);
+  if(!training.hidden) {
+    set('dps',g.trainingDps.toFixed(1)+' DPS');
+    set('training-hit',DPS_WINDOW+' 秒均伤 · 单次 '+g.lastTrainingHit+' · 格挡 '+g.parries);
+  }
   set('level-label', 'LV. ' + rank(g.save));
   set('health-text', Math.ceil(g.health) + ' / ' + g.maxHealth);
   bar('health', g.health / g.maxHealth);
@@ -183,7 +248,7 @@ export function updateHud(g: AetherfallGame, project: Project) {
   set('stamina-text', g.glideWarning?'动能即将耗尽':g.updraft?'上升气流':'动能 ' + Math.floor(g.stamina));
   id('stamina-text').classList.toggle('warning',g.glideWarning);
   const belt=id('supply-belt');
-  belt.hidden=!g.save.supplies.heal&&!g.save.supplies.shock;
+  belt.hidden=g.mode==='hub'||!g.save.supplies.heal&&!g.save.supplies.shock;
   for (const button of belt.querySelectorAll("button")) button.hidden=belt.hidden;
   if(!belt.hidden) {
     (['heal','shock'] as const).forEach((key,i)=>{
@@ -194,10 +259,10 @@ export function updateHud(g: AetherfallGame, project: Project) {
     });
   }
   set('wallet', '✦ ' + g.save.shards);
-  set('zone-name', g.level.name);
+  set('zone-name', g.zoneName);
   set('objective-title', o.label);
   const effects=[g.overload?'过载 '+Math.ceil(g.overload)+'s':'',g.haste?'迅捷 '+Math.ceil(g.haste)+'s':'',
-    g.shield?'◈ 护盾':'', ...g.affixes.map(k=>affixes[k][0])].filter(Boolean);
+    g.shield?'◈ 护盾':'', ...g.affixes.map(k=>affixes[k][0]), ...g.duos.map(k=>'✧ '+duos[k].name)].filter(Boolean);
   id('buffs').hidden=!effects.length;
   set('buffs',effects.join(' · '));
   set('objective-hint', touch && (g.mode==='story'||g.mode==='veteran') && g.ready && o.pos === g.world.portal
@@ -263,6 +328,7 @@ export function updateHud(g: AetherfallGame, project: Project) {
   const x = (mark.x + 1) * 0.5;
   const y = (1 - mark.y) * 0.5;
   marker.hidden =
+    !!g.world.landmarks.length && !g.ready && !g.livingTargets.some(e=>e===o.pos) ||
     range < 2 || Math.abs(mark.z) > 1 || Math.abs(mark.x) > 0.95 || Math.abs(mark.y) > 0.9 ||
     covered(x * innerWidth, y * innerHeight);
   marker.style.left = x * 100 + '%';
@@ -286,6 +352,7 @@ export function updateHud(g: AetherfallGame, project: Project) {
   burst.querySelector('span')!.textContent = g.ultimateCooldown ? g.ultimateCooldown.toFixed(1) : touch ? '' : 'X';
   map(g, o.pos);
   threats(g,project);
+  landmarks(g,project);
 }
 
 // Bounded pool keeps multi-target hits from growing the HUD or stacking stale timers.
@@ -293,6 +360,7 @@ const numbers: Array<{ el: HTMLElement; timer: number }> = [];
 let cursor = 0;
 export function clearDamage() {
   for(const el of indicators)el.hidden=true;
+  for(const el of tags)el.hidden=true;
   for (const number of numbers) {
     number.el.hidden = true;
     clearTimeout(number.timer);

@@ -36,6 +36,9 @@ const domeFragment = `
     base.x += time*.0015;
     float coverage = 0.;
     float threshold = .46 + .095*forwardScatter;
+    #ifdef TWILIGHT
+      threshold += .13;
+    #endif
     #ifdef EMBER
       threshold -= .09;
     #endif
@@ -47,7 +50,9 @@ const domeFragment = `
       float billow = sampleCloud.x + .23*(density(uv*3.8 + time*.0009)-.5);
       float opacity = smoothstep(threshold,threshold+.19,billow)*.69;
       float shine = clamp(sampleCloud.y*1.28 + .5*(.61-billow)+forwardScatter*.46,0.,1.);
-      #ifdef EMBER
+        #ifdef TWILIGHT
+          vec3 body = mix(zenith, edge*.7, shine);
+        #elif defined(EMBER)
         vec3 body = mix(vec3(.06,.017,.043),vec3(.65,.14,.052),shine);
       #else
         vec3 body = mix(vec3(.28,.48,.76),vec3(1.54,1.32,1.07),shine);
@@ -239,11 +244,13 @@ function cavernAir(scene:T.Scene,g:AetherfallGame) {
 
 let weather: T.DataTexture | undefined;
 export function atmosphere(scene:T.Scene,g:AetherfallGame) {
-  if (g.index===1) return cavernAir(scene,g);
+  const palette=g.palette;
+  if (!palette && g.index===1) return cavernAir(scene,g);
   const {minZ,maxZ,minX,maxX}=g.world.bounds;
   const depth=maxZ-minZ, width=maxX-minX;
   const middle=(minZ+maxZ)/2;
-  const sky=g.index===0, ember=g.index===2;
+  const ember=palette ? g.room==='boss' : g.index===2, sky=!ember;
+  const twilight=palette && (g.room==='elite'||g.room==='event');
   const edge=new T.Color(sky?0xffe3b0:0xff7841);
   const fog=new T.Color(sky?0xacd4ec:0xba4634);
   scene.background=edge;
@@ -252,7 +259,7 @@ export function atmosphere(scene:T.Scene,g:AetherfallGame) {
   const time={value:0};
   const dome=new T.Mesh(new T.SphereGeometry(170,40,24),new T.ShaderMaterial({
     side:T.BackSide,depthWrite:false,
-    defines:sky?{}:{EMBER:1},
+    defines:twilight?{TWILIGHT:1}:sky?{}:{EMBER:1},
     uniforms:{time,weather:{value:weather??=cloudField()},edge:{value:edge},
       zenith:{value:new T.Color(sky?0x0955ac:0x240f27)},
       sunColor:{value:new T.Color(sky?0xffd38e:0xff5c21)}},
@@ -332,17 +339,23 @@ export function atmosphere(scene:T.Scene,g:AetherfallGame) {
   motes.position.set((minX+maxX)/2,0,middle);
   motes.frustumCulled=false;
   scene.add(motes);
-  const sanctuary=!!g.station;
-  if(sanctuary) {
-    const shop=g.room==='shop';
-    hemi.color.setHex(shop?0xffe5c3:0xd6efff);
-    hemi.intensity=1.58;
-    sun.color.setHex(shop?0xffcc92:0xe2d4ff);
-    sun.intensity=2.15;
-    fog.setHex(shop?0xf4cfa4:0xc9c4f4);
-    scene.fog.density=.013;
-    edge.setHex(shop?0xffdcaf:0xdbc8ff);
-    motes.material.uniforms.tint.value.setHex(shop?0xffda8c:0x91fff3).multiplyScalar(2);
+  const sanctuary=!!g.world.floors[0]?.sanctuary;
+  if(palette) {
+    const {horizon,zenith,accent}=palette;
+    hemi.color.setHex(palette.rim).lerp(new T.Color(0xffffff),.5);
+    hemi.groundColor.setHex(horizon);
+    hemi.intensity=twilight?.93:1.37;
+    sun.color.setHex(palette.sun);
+    sun.intensity=twilight?1.78:2.7;
+    rim.color.setHex(palette.rim);
+    rim.intensity=twilight?1.85:1.14;
+    fog.setHex(palette.fog);
+    scene.fog.color.copy(fog);
+    scene.fog.density=sanctuary?.013:.019;
+    edge.setHex(horizon);
+    dome.material.uniforms.zenith.value.setHex(zenith);
+    dome.material.uniforms.sunColor.value.setHex(palette.sun).multiplyScalar(twilight?.42:1);
+    motes.material.uniforms.tint.value.setHex(accent).multiplyScalar(2.6);
   }
   const horizon=edge.clone(),zenith=dome.material.uniforms.zenith.value.clone();
   const normalFog=scene.fog.density, tint=motes.material.uniforms.tint.value.clone();

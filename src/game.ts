@@ -11,18 +11,19 @@ import {
   LEVELS,
   point,
   spawn,
-  randomSequence,
+  randomSequence, rimRadius, sanctuaryLayout, type Landmark,
   waveFor,
   type Foe,
   type Floor,
   type Layout,
   type Node,
 } from './levels';
-import { award, medals, stats, stock, type Affix, type Blessing, type Medal } from './progression';
+import { award, medals, stats, stock, supplies, blessings, bossNames, bossSubtitles,
+  duos, resonances, fullCollection, masterTitle, type Affix, type Blessing, type Medal } from './progression';
 import { dailySeed, ensureDaily, todayStamp } from './save';
 import { advanceFoes, createEnemy, waveWidth, type Enemy } from './opponents';
 
-import { chooseBlessings, grade, rooms, rushLayout, rushOrder, towerLayout, towerRoom, veteranMods, type Room, type Decision } from './challenges';
+import { chooseBlessings, grade, palettes, rooms, shopPrices, rushLayout, rushOrder, towerLayout, towerRoom, veteranMods, type Room, type Decision } from './challenges';
 import { campaignGoal, type Objective } from './navigation';
 export { LEVELS };
 export type Effect =
@@ -66,6 +67,14 @@ export type Hazard = Point & {
   shockwave?: boolean;
 };
 export const STEP = 1 / 60;
+export const BOSS_INTRO_SECONDS = 2;
+export const DPS_WINDOW = 5;
+export interface BossIntro {
+  name: string;
+  subtitle: string;
+  remaining: number;
+  boss: Enemy;
+}
 const angle = (a: Point, b: Point) => Math.atan2(b.x - a.x, a.z - b.z);
 export const forward = (yaw: number) => point(Math.sin(yaw), 0, -Math.cos(yaw));
 const stepDown = (v: number, dt: number) => Math.max(0, v - dt);
@@ -84,6 +93,15 @@ export class AetherfallGame {
   blessings: Partial<Record<Blessing,number>> = {};
   offers: Blessing[] = [];
   floorCleared = false;
+  hubPanel?: 'map' | 'upgrade';
+  eventBranch?: 'offering' | 'chest' | 'rest';
+  bonusBlessing?: Blessing;
+  bossIntro?: BossIntro;
+  private introduced?: Enemy;
+  private trainingTime=0;
+  private readonly trainingHits: {time:number;damage:number}[] = [];
+  private mastered: boolean;
+  starLog = '';
   extraction = false;
   failed = false;
   hits = 0;
@@ -191,11 +209,18 @@ export class AetherfallGame {
     this.towerSeed = runSeed;
     this.random = randomSequence(mode === 'daily' ? this.seed : runSeed);
     this.level = LEVELS[index];
+    this.mastered = fullCollection(save);
     this.attributes = stats(save);
     this.health = this.maxHealth;
-    this.world = mode === 'tower' ? towerLayout(runSeed,1,this.room) :
+    this.world = mode === 'hub' ? sanctuaryLayout() : mode === 'tower' ? towerLayout(runSeed,1,this.room) :
       mode === 'rush' ? rushLayout() : layout(index, mode === 'daily');
     this.ground = this.world.floors[0];
+    if(this.world.start) {
+      this.safe = {...this.world.start};
+      Object.assign(this.player,this.safe);
+      this.zoom=8.3;
+      this.pitch=.42;
+    }
     if(mode==='tower') {
       this.loadTower();
     } else if(mode==='rush') {
@@ -207,7 +232,24 @@ export class AetherfallGame {
       this.world.foes.forEach((f) => this.spawnEnemy(f));
       if (resume && mode === 'story' && save.checkpoint?.index === index) this.restore(save.checkpoint);
     }
+    if (mode==='veteran') this.recordAffixes();
     this.syncPlatforms();
+  }
+  get palette() {
+    return this.mode==='hub' ? palettes.hub : this.mode==='tower' ? palettes[this.room] : undefined;
+  }
+  get zoneName() {
+    return this.mode==='hub' ? '星守圣所' : this.mode==='tower' ? rooms[this.room] : this.level.name;
+  }
+  get hasMasterTitle() { return this.mastered; }
+  get duos() { return resonances(this.blessings); }
+  get trainingDps() {
+    return this.trainingHits.reduce((sum,h)=>sum+h.damage,0) / DPS_WINDOW;
+  }
+  get lastTrainingHit() { return this.trainingHits.at(-1)?.damage ?? 0; }
+  get dummy() { return this.enemies.find(e=>e.training); }
+  get modalDecision() {
+    return this.decision==='blessing' || this.decision==='ascend' || this.decision==='extract';
   }
   get maxHealth() {
     return this.attributes.maxHealth;
@@ -231,6 +273,8 @@ export class AetherfallGame {
     return this.enemies.filter(e=>(e.guardian || e.escort) && !e.dead);
   }
   get affixes(): Affix[] {
+    if (this.mode==='tower' && this.room==='elite')
+      return veteranMods[(Math.floor(this.wave/8)+2)%veteranMods.length];
     return this.mode==='veteran' ? veteranMods[this.index] : [];
   }
   get multiplier() {
@@ -250,7 +294,43 @@ export class AetherfallGame {
     return this.save.equipped.includes('sky') ? 7.2 : 12;
   }
   get station() {
-    return this.mode==='tower' && (this.room==='shop'||this.room==='event') ? point(0,0,-9) : undefined;
+    return this.world.landmarks.find(l=>l.kind==='well');
+  }
+  get nearbyLandmark() {
+    return this.nearest(this.world.landmarks.filter(l=>this.closeTo(l,2.45)));
+  }
+  landmarkName(l: Landmark) {
+    if (l.used) return '已售罄';
+    switch(l.kind) {
+      case 'chart': return '星图台';
+      case 'forge': return '锻造台';
+      case 'merchant': return '星屑商人';
+      case 'well': return this.room==='shop' ? '离店印记' : '静息之泉';
+      case 'chest': return '右像 · 开启秘箱';
+      case 'offering': return '左像 · 献祭';
+      case 'blessing': return this.bonusBlessing ? blessings[this.bonusBlessing][0] : '祝福';
+      default: return supplies[l.kind].name;
+    }
+  }
+  private landmarkPrompt(l: Landmark) {
+    const name=this.landmarkName(l);
+    if (l.used) return name;
+    switch(l.kind) {
+      case 'chart': return 'E　星图台 · 世界地图与试炼';
+      case 'forge': return 'E　锻造台 · 强化与遗物装配';
+      case 'merchant': return '星屑商人 · 靠近展台选购，或在北侧印记离店';
+      case 'well':
+        if (this.ready || this.eventBranch) return '';
+        return 'E　'+(this.decision?'确认 · ':'')+(this.room==='shop'?'不购物，开启星门':'放弃祭礼，恢复 60 生命');
+      case 'offering':
+        if (this.eventBranch) return '';
+        return 'E　左像 · 献出 25 生命，获得 '+blessings[this.bonusBlessing!].join(' · ');
+      case 'chest': return this.eventBranch ? '' : 'E　右像 · 唤醒噬星宝箱，击败可获 80 星屑';
+      default: {
+        const desc=l.kind==='blessing'?blessings[this.bonusBlessing!][1]:supplies[l.kind].description;
+        return 'E　'+name+' · '+shopPrices[l.kind]+' 星屑 · '+desc;
+      }
+    }
   }
   get squadActive() {
     return (this.mode==='story'||this.mode==='veteran') && this.index<2 &&
@@ -288,11 +368,20 @@ export class AetherfallGame {
   get ready() {
     if (this.mode==='daily') return this.extraction;
     if (this.mode==='tower') return this.floorCleared;
-    if (this.mode==='rush') return false;
+    if (this.mode==='rush'||this.mode==='hub') return false;
     return this.current === this.required && this.puzzleSolved && !this.squad.length;
   }
   get objective(): Objective {
     const pos = this.player;
+    if (this.mode==='hub') {
+      const [chart,forge]=this.world.landmarks;
+      if (this.dummy && dist(pos,this.dummy)<4.2) return {
+        label:'训练木偶',hint:'连击练习 · 红圈收拢时格挡',pos:this.dummy,count:'精准格挡 ×'+this.parries,
+      };
+      if(this.nearbyLandmark===forge)
+        return {label:'锻造台', hint:'强化装备 · 装配核心遗物',pos:forge,count:'星守圣所'};
+      return {label:'星图台 · 启程',hint:'左侧锻造 · 右侧训练',pos:chart,count:'星守圣所'};
+    }
     if (this.mode === 'daily') {
       return {
         label: '每日猎场 · 第 ' + this.wave + ' 波',
@@ -303,9 +392,15 @@ export class AetherfallGame {
     }
     if(this.mode==='rush') return {label:'执政官连战',hint:this.intermission?'场边治疗球 · '+Math.ceil(this.intermission)+' 秒后开战':'连续击败三名首领',
       pos:this.boss??this.world.items.find(i=>!i.taken)??pos,count:this.wave+' / 3'};
-    if(this.mode==='tower') return {label:'星环试炼 · '+rooms[this.room],
-      hint:this.ready?'前往星门 · 登层或撤离':this.station?'靠近祭坛或商人互动':'消灭守层敌人',
-      pos:this.ready?this.world.portal:this.station??this.nearest(this.livingTargets)??pos,count:'第 '+this.wave+' 层'};
+    if(this.mode==='tower') {
+      const trading=this.room==='shop', choosing=this.room==='event' && !this.eventBranch;
+      const landmark=this.nearest(this.world.landmarks.filter(l=>!l.used && l.kind!=='merchant'));
+      const hint=this.ready?'前往星门 · 登层或撤离':trading?'靠近展台购买 · 北侧印记可离店':
+        choosing?'左右择一 · 北侧泉水可休息':this.eventBranch==='chest'?'击败噬星宝箱':'消灭守层敌人';
+      return {label:'星环试炼 · '+rooms[this.room], hint,
+        pos:this.ready?this.world.portal:landmark && (trading||choosing)?landmark:this.nearest(this.livingTargets)??pos,
+        count:'第 '+this.wave+' 层'};
+    }
     return campaignGoal(this);
   }
   private get nearbySecret() {
@@ -321,14 +416,16 @@ export class AetherfallGame {
     return this.reading?.inscription;
   }
   get interactionKey() {
-    if (this.station && !this.ready && this.closeTo(this.station,2.8)) return 'KeyE';
+    if (this.nearbyLandmark) return this.prompt.startsWith('E　') ? 'KeyE' : undefined;
     if (this.closeTo(this.world.portal)) return this.ready ? 'KeyE' : undefined;
     if (this.resonantPlate || this.nearbySecret) return 'KeyE';
     if (this.aimedSwitch) return 'KeyR';
     if (this.world.nodes.some(n => n.kind !== 'plate' && n.hp && this.closeTo(n, 2.5))) return 'KeyF';
   }
   get prompt() {
-    if(this.station && !this.ready && this.closeTo(this.station,2.8)) return 'E　'+rooms[this.room];
+    const landmark=this.nearbyLandmark;
+    if (landmark) return this.landmarkPrompt(landmark);
+    if (this.mode==='hub') return '';
     if(this.mode==='rush'||(this.mode==='daily'&&!this.ready)) return '';
     if (this.closeTo(this.world.portal)) return this.ready ? 'E　穿过星门' : '星门封印中 · 请先完成主线';
     const secret = this.nearbySecret;
@@ -372,11 +469,49 @@ export class AetherfallGame {
     this.resetRoster();
     this.spawnEnemy({kind:'boss',bossType:rushOrder[this.wave-1],...point(0,0,-8)});
     this.boss!.alert = true;
+    this.beginIntro(this.boss!);
+  }
+  awaitingIntro(boss:Enemy) {
+    return (this.mode==='story'||this.mode==='veteran') && boss.kind==='boss' && boss!==this.introduced &&
+      boss.hp===boss.maxHp && !boss.action && !!this.world.arena && contains(this.world.arena,boss);
+  }
+  private beginIntro(boss: Enemy) {
+    const type=boss.bossType??'ash';
+    this.introduced=boss;
+    boss.facing=angle(boss,this.player);
+    boss.cooldown=Math.max(boss.cooldown,.6);
+    this.bossIntro={name:bossNames[type],subtitle:bossSubtitles[type],remaining:BOSS_INTRO_SECONDS,boss};
+    this.releaseInputs();
+  }
+  private checkMastery() {
+    if (!this.mastered && fullCollection(this.save)) {
+      this.mastered=true;
+      this.notice('图鉴圆满 · 解锁称号「'+masterTitle+'」与星冕光环');
+    }
+  }
+  private recordAffixes() {
+    for(const key of this.affixes) if(!this.save.affixesSeen.includes(key))this.save.affixesSeen.push(key);
+    this.checkMastery();
+    this.dirty=true;
+  }
+  private grantBlessing(key:Blessing) {
+    const previous=this.duos;
+    if(!this.save.blessingsSeen.includes(key)) this.save.blessingsSeen.push(key);
+    if(!this.save.blessingsTaken.includes(key)) this.save.blessingsTaken.push(key);
+    this.blessings[key]=(this.blessings[key]??0)+1;
+    this.refresh();
+    this.checkMastery();
+    for (const id of this.duos) if(!previous.includes(id))
+      this.notice('双重共鸣 · '+duos[id].name+'　'+duos[id].effect);
+    this.dirty=true;
   }
   private loadTower() {
     this.resetRoster();
     this.floorCleared = false;
+    this.eventBranch=undefined;
+    this.bonusBlessing=undefined;
     this.room = towerRoom(this.towerSeed,this.wave);
+    if (this.room==='elite') this.recordAffixes();
     this.world = towerLayout(this.towerSeed,this.wave,this.room);
     this.world.foes.forEach(f=>this.spawnEnemy(f));
     this.drops.length=this.activated.length=0;
@@ -393,30 +528,29 @@ export class AetherfallGame {
       case 'blessing': {
         const key = this.offers.find(k=>k===action);
         if(!key) return false;
-        if(!this.save.blessingsTaken.includes(key))this.save.blessingsTaken.push(key);
-        this.blessings[key]=(this.blessings[key]??0)+1;
-        this.refresh();
+        this.grantBlessing(key);
+        if(this.station) this.bonusBlessing=this.offers.find(id=>id!==key);
         break;
       }
       case 'event':
-        if(action==='trade' && this.health>25) {
-          this.health-=25;
-          this.reward(80,20);
-        } else if(action==='rest') this.health=Math.min(this.maxHealth,this.health+60);
-        else return false;
+        if(action!=='rest' || this.eventBranch) return false;
+        this.eventBranch='rest';
+        this.health=Math.min(this.maxHealth,this.health+60);
         this.clearFloor();
         break;
       case 'shop':
         if(action==='heal'||action==='shock') {
-          if(!stock(this.save,action,true)) return false;
-          this.dirty=true;
-          return true;
+          const item=this.world.landmarks.find(l=>l.kind===action);
+          return !!item && this.buyPedestal(item);
         }
         if(action!=='leave') return false;
         this.clearFloor();
         break;
       case 'extract':
       case 'ascend':
+        if (action!=='exit' && action!=='next') return false;
+        // Settle the shop reward on departure so each sale deducts exactly its price.
+        if(this.mode==='tower' && this.room==='shop') this.reward(15+5*this.wave,25);
         if(action==='exit') {
           this.decision=undefined;
           this.finish(date);
@@ -441,7 +575,8 @@ export class AetherfallGame {
     this.floorCleared=true;
     this.save.records.floor=Math.max(this.save.records.floor,this.wave);
     if(this.wave===4)this.earn('tower');
-    this.reward(15+5*this.wave,25);
+    if (this.room!=='shop') this.reward(15+5*this.wave,25);
+    this.dirty=true;
     this.notice('试炼通过 · 星门开启');
   }
   private addWave() {
@@ -457,6 +592,8 @@ export class AetherfallGame {
     this.attributes.shot*=1+0.35*(this.blessings.prism??0);
     this.attributes.energy*=1+0.35*(this.blessings.vigor??0);
     this.attributes.maxHealth+=25*(this.blessings.life??0);
+    this.attributes.dash=Math.max(.25,this.attributes.dash-.1*(this.blessings.blink??0));
+    this.attributes.reach+=this.blessings.harvest??0;
     this.health = clamp(this.health + this.maxHealth - old, 0, this.maxHealth);
   }
   private reward(shards: number, xp: number, scale=true) {
@@ -580,6 +717,9 @@ export class AetherfallGame {
       this.reward(20*this.wave,35);
     } else {
       if (this.mode === 'story') {
+        const next=LEVELS[this.index+1];
+        const unlock=next && save.level<=this.index;
+        this.starLog='星守日志 · '+level.lore+(unlock?'　新航线已开启 · '+next.name:'');
         delete save.checkpoint;
         save.level = Math.max(save.level, Math.min(this.index + 1, LEVELS.length - 1));
         if (!save.cleared.includes(level.id)) {
@@ -607,7 +747,11 @@ export class AetherfallGame {
     this.charge = this.jumpBuffer = this.actionBuffer = 0;
   }
   press(key: string) {
-    if (this.finished || this.paused || this.decision || this.keys.has(key)) return;
+    if (this.finished || this.paused || this.modalDecision || this.keys.has(key)) return;
+    if (this.bossIntro) {
+      if (this.bossIntro.boss.hp===this.bossIntro.boss.maxHp) return;
+      this.bossIntro=undefined;
+    }
     this.keys.add(key);
     switch (key) {
       case 'Digit1':
@@ -680,6 +824,8 @@ export class AetherfallGame {
     source.stun = Math.max(source.stun, 1.35);
     source.cooldown = 1.6;
     this.parries++;
+    this.health=Math.min(this.maxHealth,this.health+12*(this.blessings.riposte??0));
+    if (this.duos.includes('mirror')) this.shield=true;
     this.guardTimer = 0;
     this.guarding = false;
     this.ultimateCharge = Math.min(100, this.ultimateCharge + 24);
@@ -708,11 +854,12 @@ export class AetherfallGame {
   }
   private plungeShockwave() {
     const at = point(this.player.x, this.player.y, this.player.z);
-    const radius = 5.2;
+    const comet = this.blessings.comet??0;
+    const radius = 5.2+comet;
     this.emit('plunge', at, radius);
     for (const foe of this.livingTargets) {
       if (foe.transition || dist(foe, at) > radius) continue;
-      this.strike(foe, 32, true, 'fire', point(foe.x - at.x, 0, foe.z - at.z));
+      this.strike(foe, 32+16*comet, true, 'fire', point(foe.x - at.x, 0, foe.z - at.z));
       foe.broken = Math.max(foe.broken, 3.5);
       foe.stun = Math.max(foe.stun, .8);
     }
@@ -769,11 +916,57 @@ export class AetherfallGame {
     this.actionBuffer = type === 'F' ? 0.55 : 0.17;
     this.attackType = type;
   }
+  private buyPedestal(l:Landmark) {
+    const key=l.kind;
+    if(l.used || (key!=='heal' && key!=='shock' && key!=='blessing')) return false;
+    if(this.save.shards<shopPrices[key]) {
+      this.notice('星屑不足');
+      return false;
+    }
+    if(key==='blessing') {
+      this.save.shards-=shopPrices[key];
+      this.grantBlessing(this.bonusBlessing!);
+    } else if(!stock(this.save,key,true)) {
+      this.notice('补给已满');
+      return false;
+    }
+    this.notice('已购入 · '+this.landmarkName(l));
+    l.used=true;
+    this.emit('pickup',l);
+    this.dirty=true;
+    return true;
+  }
   private interact() {
-    if(this.station && !this.ready && this.closeTo(this.station,2.8)) {
-      this.decision=this.room==='shop'?'shop':'event';
+    const l=this.nearbyLandmark;
+    if(l && this.interactionKey==='KeyE') {
+      switch(l.kind) {
+        case 'chart': this.hubPanel='map'; break;
+        case 'forge': this.hubPanel='upgrade'; break;
+        case 'well':
+          if(this.decision) this.choose(this.room==='shop'?'leave':'rest');
+          else this.decision=this.room==='shop'?'shop':'event';
+          break;
+        case 'offering':
+          if(this.health<=25) {this.notice('需要保留至少 1 点生命');break;}
+          this.health-=25;
+          this.eventBranch='offering';
+          this.grantBlessing(this.bonusBlessing!);
+          this.emit('pickup',l);
+          this.notice('祭礼 · '+blessings[this.bonusBlessing!][0]);
+          this.clearFloor();
+          break;
+        case 'chest':
+          this.eventBranch='chest';
+          this.spawnEnemy({kind:'mimic',...point(0,0,-2)});
+          this.emit('threat',l);
+          this.notice('封印解除 · 噬星宝箱现身');
+          break;
+        default:
+          if(this.buyPedestal(l)) this.clearFloor();
+      }
       return;
     }
+    if(this.mode==='hub') return;
     if(this.mode==='rush') return;
     if (this.closeTo(this.world.portal)) {
       if(this.ready && this.mode==='tower') this.decision='ascend';
@@ -824,6 +1017,7 @@ export class AetherfallGame {
   }
 
   private consume(key:Supply) {
+    if (this.mode==='hub') return;
     if(!this.save.supplies[key]){
       this.notice('补给已用尽 · 在角色与遗物中补充');
       return;
@@ -958,8 +1152,14 @@ export class AetherfallGame {
     this.attackCooldown = this.attackTime;
     this.emit(heavy ? 'smash' : 'slash', p, heavy ? power : this.chain);
     const damage = Math.round(
-      (heavy ? 39 + power * 46 : [0, 19, 23, 34][this.chain]) * this.attributes.melee,
+      (heavy ? 39 + power * 46 : [0, 19, 23, 34][this.chain]) * this.attributes.melee +
+      (heavy && power>=.75 && this.duos.includes('impact') ? 32 : 0) +
+      (!heavy && this.chain===3 ? 20*(this.blessings.finisher??0) : 0),
     );
+    if (aim && !heavy && this.chain===3 && this.duos.includes('nova')) {
+      this.shoot(point(p.x,p.y+1,p.z),point(aim.x,aim.y+1,aim.z),Math.round(22*this.attributes.shot),true,26);
+      this.emit('cast');
+    }
     for (const e of available) {
       if (heavy || Math.cos(angle(p, e) - this.facing) > (this.chain === 3 ? -0.6 : 0.05))
         this.strike(e, damage, heavy);
@@ -991,11 +1191,13 @@ export class AetherfallGame {
     if(this.protectedByOre(e))damage=Math.ceil(damage*0.6);
     if(e.shielded)damage=Math.ceil(damage*.58);
     if(e.broken)damage=Math.round(damage*1.2);
-    if (e.kind === 'warden' && !e.broken && !e.stun && !heavy && source!=='fire' && Math.cos(angle(e, this.player) - e.facing) > 0.1) {
+    if (source==='shot' && this.blessings.ember)
+      e.burn=Math.max(e.burn,2*this.blessings.ember);
+    if (!e.training && e.kind === 'warden' && !e.broken && !e.stun && !heavy && source!=='fire' && Math.cos(angle(e, this.player) - e.facing) > 0.1) {
       damage = Math.ceil(damage * 0.45);
       if(source==='melee')this.teach('armor','按住 [F] 蓄力重击破甲，或闪避至背后攻击');
     }
-    if (heavy && e.kind === 'warden') {
+    if (!e.training && heavy && e.kind === 'warden') {
       e.stun = 1.15;
       e.broken=2;
       e.action = null;
@@ -1018,7 +1220,7 @@ export class AetherfallGame {
       this.emit('armorBreak', e, 2);
       this.notice('风暴飞灵坠地 · 破绽出现');
     }
-    const poiseDamage = heavy ? damage * 1.35 : source === 'shot' ? damage * .72 : damage * .9;
+    const poiseDamage = heavy ? damage * 1.35 * (1+.5*(this.blessings.hammer??0)) : source === 'shot' ? damage * .72 : damage * .9;
     e.stagger = Math.max(0, e.stagger - poiseDamage);
     if (!e.stagger && !e.dead) {
       e.stun = Math.max(e.stun, heavy ? 1.15 : .72);
@@ -1031,38 +1233,46 @@ export class AetherfallGame {
     }
     const boss = e.kind === 'boss';
     const floor = boss ? Math.round(((3 - e.phase) * e.maxHp) / 3) : e.guardian && e.phase===1 ? Math.floor(e.maxHp/2) : 0;
-    const dealt = Math.min(e.hp - floor, damage);
-    e.hp -= dealt;
+    const dealt = e.training ? damage : Math.min(e.hp - floor, damage);
+    if (!e.training) e.hp -= dealt;
     e.flash = 0.13;
     e.alert = true;
     this.combo = Math.min(99, this.combo + 1);
     this.comboTimer = 2.35;
     this.peak = Math.max(this.combo, this.peak);
+    this.ultimateCharge = Math.min(100, this.ultimateCharge + (heavy ? 12 : source === 'shot' ? 7 : 8)
+      + 4*(this.blessings.focus??0));
+    this.hitStop = heavy ? 0.085 : 0.045;
+    this.emit('hit', point(e.x, e.y + (boss ? 1.25 : 0), e.z), dealt);
+    if (e.training) {
+      this.trainingHits.push({time:this.trainingTime,damage:dealt});
+      return;
+    }
     this.save.bestCombo = Math.max(this.peak, this.save.bestCombo);
     if (this.combo >= 8) this.earn('chain');
     this.score += dealt * 2 + this.combo * 3;
-    this.ultimateCharge = Math.min(100, this.ultimateCharge + (heavy ? 12 : source === 'shot' ? 7 : 8));
     this.dirty = true;
-    this.hitStop = heavy ? 0.085 : 0.045;
     // Ricochets and fast projectiles can strike from behind the target.
     const awayX = travel?.x ?? e.x - this.player.x, awayZ = travel?.z ?? e.z - this.player.z;
     const away = Math.hypot(awayX, awayZ);
     const impulse = boss ? (heavy ? 1.1 : .45) : heavy ? 5.4 : source === 'fire' ? 1.1 : 2.1;
     e.knockback.x = (away ? awayX / away : Math.sin(this.facing)) * impulse;
     e.knockback.z = (away ? awayZ / away : -Math.cos(this.facing)) * impulse;
-    this.emit('hit', point(e.x, e.y + (boss ? 1.25 : 0), e.z), dealt);
     if (e.hp <= 0) {
       e.dead = true;
       if (this.target === e) this.target = null;
       this.score += boss ? 1000 : 100;
-      this.reward(boss ? 140 : 12, boss ? 100 : 20);
+      this.reward((boss ? 140 : e.kind==='mimic' ? 80 : 12)+4*(this.blessings.harvest??0), boss ? 100 : 20);
+      if (e.kind==='mimic') this.notice('秘箱战利品 · 星屑 +80');
       const entry=e.bossType==='phantom'||e.bossType==='colossus'?e.bossType:e.kind;
       if (!this.save.archives.includes(entry)) this.save.archives.push(entry);
+      this.checkMastery();
       this.earn('strike');
       if (this.save.archives.length === 6) this.earn('scholar');
       this.emit('kill', e);
       this.drop(e);
-      this.health=Math.min(this.maxHealth,this.health+8*(this.blessings.drain??0));
+      this.health=Math.min(this.maxHealth,this.health+8*(this.blessings.drain??0)+
+        (this.duos.includes('renewal')?Math.ceil(this.maxHealth*.05):0));
       if(e.guardian)this.earn('guardian');
       if((e.guardian||e.escort)&&this.ready)this.notice('卫队已击败 · 星门开启');
       if (boss) {
@@ -1084,7 +1294,7 @@ export class AetherfallGame {
     }
   }
   hurt(damage: number, from?: Point) {
-    if (this.paused || this.finished || damage <= 0) return;
+    if (this.mode==='hub' || this.paused || this.finished || damage <= 0) return;
     if (this.guardTimer > 0 && from && this.enemies.includes(from as Enemy)) {
       if (this.precisionParry(from as Enemy)) return;
     }
@@ -1096,6 +1306,8 @@ export class AetherfallGame {
         this.perfectTime = .36;
         this.emit('perfect');
         this.dodges++;
+        this.overload=Math.max(this.overload,3*(this.blessings.tide??0));
+        if (this.duos.includes('vortex')) this.pulse(this.player,6);
         this.ultimateCharge = Math.min(100, this.ultimateCharge + 18);
         this.dirty=true;
         if(this.save.equipped.includes('ember')) this.pulse(this.player,5,true);
@@ -1112,7 +1324,7 @@ export class AetherfallGame {
       return;
     }
     this.hits++;
-    const hit = Math.round(damage * (this.mode === 'veteran' ? 1.4 :
+    const hit = Math.round(damage * Math.max(.4,1-.12*(this.blessings.aegis??0)) * (this.mode === 'veteran' ? 1.4 :
       this.mode==='daily'||this.mode==='tower'?1+0.05*(this.wave-1):1));
     this.health = Math.max(0, this.health - hit);
     this.dirty = true;
@@ -1153,6 +1365,11 @@ export class AetherfallGame {
   }
   recover(death = false) {
     if (this.finished) return;
+    if(this.mode==='hub') {
+      this.reposition();
+      this.trainingHits.length=0;
+      return;
+    }
     if (death) {
       this.deaths++;
       this.lastDeath = { ...this.player, facing: this.facing };
@@ -1319,8 +1536,15 @@ export class AetherfallGame {
     const sanctuary=this.world.floors[0];
     confine(p, this.world.bounds, v);
     this.resolveCover(p,.38);
+    // Keep the player outside solid props, but let them slide around the
+    // plinths or vault them. The well is a floor inlay, not a physical wall.
+    for (const l of this.world.landmarks) {
+      if(l.kind==='well' || p.y>l.y+1.6) continue;
+      this.separate(p,l,l.kind==='merchant'?1.05:1.24);
+    }
+    if (this.mode==='hub' && this.dummy) this.separate(p,this.dummy,.94);
     if(sanctuary.sanctuary && sanctuary.radius) {
-      const r=dist(p,sanctuary),limit=sanctuary.radius-.65;
+      const r=dist(p,sanctuary),limit=rimRadius(sanctuary,p)-.65;
       if(r>limit) {
         const nx=(p.x-sanctuary.x)/r,nz=(p.z-sanctuary.z)/r;
         p.x=sanctuary.x+nx*limit;
@@ -1400,6 +1624,8 @@ export class AetherfallGame {
       // straight back on it cannot start an endless series of jumps.
       this.lastPad = pad;
     }
+    if ((this.decision==='event'||this.decision==='shop') && this.nearbyLandmark!==this.station)
+      this.decision=undefined;
     if (this.reading && !this.closeTo(this.reading.tablet,1.8)) this.reading = undefined;
     if(ground?.brittle && ground.steppedAt===undefined) {
       ground.steppedAt=this.elapsed;
@@ -1443,6 +1669,15 @@ export class AetherfallGame {
     }
   }
 
+  private separate(p:Point, center:Point, gap:number) {
+    const d=dist(p,center);
+    if(d>=gap) return;
+    // Tangential nudge avoids wedging on a pedestal exactly on the centreline.
+    const a=Math.atan2(p.x-center.x,p.z-center.z);
+    const offset=Math.abs(Math.sin(a))<.01 ? .055 : 0;
+    p.x=center.x+Math.sin(a+offset)*gap;
+    p.z=center.z+Math.cos(a+offset)*gap;
+  }
   resolveCover(p: Point, radius: number) {
     for (const c of this.world.pillars) {
       if (c.broken || p.y>=c.y+c.height || p.y<c.y-.2) continue;
@@ -1548,14 +1783,36 @@ export class AetherfallGame {
   }
   // Fixed substeps keep collision, charge and dodge windows consistent across frame rates.
   advance(seconds: number, date?: Date) {
-    if (this.paused || this.finished || this.decision) return;
+    if (this.paused || this.finished || this.modalDecision) return;
     this.accumulator += Math.min(Math.max(seconds, 0), 0.25);
-    while (this.accumulator + 1e-10 >= STEP && !this.finished && !this.decision) {
+    while (this.accumulator + 1e-10 >= STEP && !this.finished && !this.modalDecision) {
       this.accumulator -= STEP;
       this.step(STEP, date);
     }
   }
   private step(dt: number, date?: Date) {
+    // Start at the last approach to the arena, before the first telegraph.
+    // Never cut away during an attack already in flight or a resumed boss phase.
+    const boss=this.boss;
+    if (boss && this.awaitingIntro(boss) && (dist(this.player,boss)<=14.5 ||
+        this.bolts.some(b=>b.friendly && dist(b,boss)<4))) this.beginIntro(boss);
+    const intro=this.bossIntro;
+    if (intro) {
+      const engaged=!boss || boss!==intro.boss || boss.hp<boss.maxHp || boss.action ||
+        boss.cooldown<=0 || this.bolts.some(b=>!b.friendly) || this.hazards.length;
+      if (!engaged) {
+        intro.remaining-=dt;
+        if (intro.remaining<1e-8) this.bossIntro=undefined;
+        return;
+      }
+      this.bossIntro=undefined;
+    }
+    // Count hit-stop in the live five-second window. Pausing stops this clock.
+    if (this.mode==='hub') {
+      this.trainingTime+=dt;
+      while(this.trainingHits.length && this.trainingHits[0].time<=this.trainingTime-DPS_WINDOW+1e-8)
+        this.trainingHits.shift();
+    }
     if (this.hitStop > 0) {
       this.hitStop = stepDown(this.hitStop, dt);
       return;
@@ -1603,7 +1860,7 @@ export class AetherfallGame {
     if (!this.guardTimer) this.guarding = false;
     if (!this.actionBuffer && !this.keys.has('KeyF')) this.charge = 0;
     if (!this.aliveEnemies && !this.finished) {
-      if (this.mode==='tower' && !this.station) this.clearFloor();
+      if (this.mode==='tower' && (!this.station || this.eventBranch==='chest')) this.clearFloor();
       if (this.mode==='rush' && this.wave===3) this.finish(date??new Date());
       else if ((this.mode==='daily' && !this.extraction)||this.mode==='rush') {
         if(!this.intermission) {

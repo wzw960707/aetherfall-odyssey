@@ -84,12 +84,13 @@ export type Floor = Point & {
   active: boolean;
   radius?: number;
   sanctuary?: boolean;
+  sides?: 8;
   brittle?: boolean;
   steppedAt?: number;
 };
 export type Node = Point & { kind: 'plate' | 'ore' | 'night'; hp: number };
 export type Item = Point & { kind: 'shard' | 'health' | 'relic'; taken: boolean };
-export type Foe = Point & { kind: EnemyKind; guardian?: boolean; escort?: boolean; bossType?: Boss };
+export type Foe = Point & { kind: EnemyKind; training?: boolean; guardian?: boolean; escort?: boolean; bossType?: Boss };
 export type Updraft = Point & { radius: number; height: number; takeoff?: Point };
 export function wind(x: number, z: number, ceiling = 5, radius = 1.9, y = -3): Updraft {
   return {x,y,z,radius,height:ceiling-y};
@@ -115,8 +116,15 @@ function item(kind: Item['kind'], x: number, y: number, z: number): Item {
 function foe(kind: EnemyKind, x: number, y: number, z: number): Foe {
   return { kind, x, y, z };
 }
+// Radius along a bearing on the rim. The octagon has vertices on the cardinal axes.
+export function rimRadius(tile: Floor, p: Point) {
+  if (!tile.sides) return tile.radius!;
+  const half = Math.PI / tile.sides;
+  const angle = Math.atan2(Math.abs(p.z-tile.z), Math.abs(p.x-tile.x));
+  return tile.radius! * Math.cos(half) / Math.cos(angle % (2*half) - half);
+}
 export function contains(tile: Floor, p: Point, margin = 0) {
-  if(tile.radius) return tile.active && dist(tile,p)<=tile.radius+margin;
+  if(tile.radius) return tile.active && dist(tile,p)<=rimRadius(tile,p)+margin;
   return (
     tile.active &&
     Math.abs(tile.x - p.x) <= tile.w / 2 + margin &&
@@ -143,7 +151,11 @@ export type Vent = Point & {
 export type Cover = Point & { radius: number; height: number; broken: boolean };
 export type Secret = { chest: Point; tablet: Point; inscription: string; opened: boolean };
 
+export type LandmarkKind = 'chart' | 'forge' | 'merchant' | 'heal' | 'shock' | 'blessing' | 'offering' | 'chest' | 'well';
+export type Landmark = Point & { kind: LandmarkKind; used?: boolean };
 export interface Layout {
+  landmarks: Landmark[];
+  start?: Point;
   bounds: Bounds;
   floors: Floor[];
   portal: Point;
@@ -162,7 +174,7 @@ export interface Layout {
 
 export function emptyLayout(bounds: Bounds): Layout {
   return {
-    bounds: {...bounds}, portal: point(0,0,-16), floors: [], nodes: [], items: [], foes: [],
+    landmarks: [], bounds: {...bounds}, portal: point(0,0,-16), floors: [], nodes: [], items: [], foes: [],
     winds: [], switches: [], pads: [], vents: [], pillars: [], secrets: [],
   };
 }
@@ -187,6 +199,18 @@ export function ventCycle(vent: Vent, time: number) {
 function disc(x: number, y: number, z: number, radius: number): Floor {
   return { ...floor(x,y,z,radius*2,radius*2), radius };
 }
+export function sanctuaryLayout(): Layout {
+  const world = emptyLayout({minX:-12,maxX:12,minZ:-12,maxZ:12});
+  world.start = point(0,0,7.5);
+  world.floors.push({...disc(0,0,0,12),sanctuary:true});
+  world.landmarks.push(
+    {kind:'chart', ...point(0,0,3.5)},
+    {kind:'forge', ...point(-5.5,0,1)},
+  );
+  world.foes.push({...foe('warden',5.5,0,1), training:true});
+  return world;
+}
+
 function bridge(y: number, z: number, d: number, requires?: number): Floor {
   return { ...floor(0,y,z,5.6,d,0,0,true), requires };
 }

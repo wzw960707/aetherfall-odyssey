@@ -128,7 +128,7 @@ export function ruins(scene:T.Scene,g:AetherfallGame){
   const chalk=surface('rock',sky?0xffedcb:ember?0xa67a74:0x817fba);
   const stone=surface('rock',sky?0x728699:ember?0x623c4b:0x43395e);
   const rock=surface('rock',sky?0x4a5670:ember?0x392537:0x382e5b);
-  const floor=surface('ashlar',sky?0xc3cace:ember?0x574357:0x8988bf);
+  const floor=surface('ashlar',g.palette?.floor??(sky?0xc3cace:ember?0x574357:0x8988bf));
   floor.vertexColors=true;
   const gild=surface('gold',0xffdf9d),bronze=surface('metal',0x6b5151);
   const moss=surface('moss',0x84ac42),grass=surface('moss',0x8cb637);
@@ -136,9 +136,9 @@ export function ruins(scene:T.Scene,g:AetherfallGame){
   const cloth=surface('cloth',sky?0xb31724:ember?0x770e23:0x3b268b);
   for(const m of [leaves,grass,leafShadow]){m.side=T.DoubleSide;m.vertexColors=true;}
   cloth.side=T.DoubleSide;
-  const accent=radiance(g.level.accent,2.35);
+  const accent=radiance(g.palette?.accent??g.level.accent,2.35);
   const yellow=radiance(0xffcd65,1.55);
-  const mineral=gem(g.level.accent,.84);
+  const mineral=gem(g.palette?.accent??g.level.accent,.84);
   const shade=softSpot(0x0c101f,.64);
   const world=group(scene),far=group(scene);
   const shaft=column(),rocks=[outcrop(1),outcrop(5),outcrop(7)];
@@ -383,7 +383,12 @@ export function ruins(scene:T.Scene,g:AetherfallGame){
     }
     if(lift)flat(base,'ring',accent,0,.031,0,1.32);
   }
-  if(sky && g.mode!=='tower' && g.mode!=='rush'){
+  if(g.mode==='hub'){
+    for(const side of [-1,1]) {
+      tree(world,side*8.4,0,-4,1.1,side>0);
+      pillar(world,side*5.8,-.05,-9,5.1,.64);
+    }
+  } else if(sky && g.mode!=='tower' && g.mode!=='rush'){
     for(const side of [-1,1]){
       tree(world,side*11.4,0,.28,1.42,side<0);
       if(campaign) tree(world,side*8.6,10.55,-82,1.12,side>0);

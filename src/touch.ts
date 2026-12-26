@@ -72,7 +72,7 @@ export function bindTouch(
   }
   function drag(e: PointerEvent) {
     const game = current();
-    if (!game) return;
+    if (!game || game.bossIntro) return;
     if (move === e.pointerId) return steer(e, game);
     const finger = camera.get(e.pointerId);
     if (!finger) return;

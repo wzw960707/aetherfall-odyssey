@@ -1,7 +1,7 @@
 export type LevelId = 'sky' | 'crystal' | 'ember';
-export type EnemyKind = 'sentinel' | 'stalker' | 'warden' | 'weaver' | 'sniper' | 'crawler' | 'tempest' | 'boss';
+export type EnemyKind = 'sentinel' | 'stalker' | 'warden' | 'weaver' | 'sniper' | 'crawler' | 'tempest' | 'mimic' | 'boss';
 export type ArchiveId = EnemyKind | 'phantom' | 'colossus';
-export type Mode = 'story' | 'daily' | 'veteran' | 'tower' | 'rush';
+export type Mode = 'hub' | 'story' | 'daily' | 'veteran' | 'tower' | 'rush';
 export type Supply = 'heal' | 'shock';
 export type Boss = 'ash' | 'phantom' | 'colossus';
 export type Drop = 'overload' | 'haste' | 'shield';
@@ -48,6 +48,7 @@ export interface SaveData {
   bestTimes: Partial<Record<LevelId, number>>;
   veteran: LevelId[];
   archives: ArchiveId[];
+  affixesSeen: string[];
   blessingsSeen: string[];
   blessingsTaken: string[];
   achievements: string[];

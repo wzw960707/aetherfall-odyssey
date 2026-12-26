@@ -5,7 +5,7 @@ import { observeRendering, verifyRendering } from './rendering.mjs';
 async function layout(page) {
   const issues = await page.evaluate(() => {
     const panels = [...document.querySelectorAll(
-      '#hud > :not(#damage-vignette, #marker), #message',
+      '#hud > :not(#damage-vignette, #marker, .world-tag, #world-tag), #message',
     )].filter(n => n.offsetWidth);
     const errors = [];
     for (const [i,n] of panels.entries()) {
@@ -50,6 +50,16 @@ export async function mobile(open, url, output) {
   assert.equal(await p.inputValue('#quality-select'), 'balanced');
   await p.tap('[data-close]');
   await p.tap('#start-btn');
+  await p.waitForFunction(() => document.querySelector('#zone-name').textContent === '星守圣所');
+  await shot('phone-hub');
+  await layout(p);
+  const hubStick=await center('#move-stick',1);
+  await touch('touchStart',hubStick);
+  await touch('touchMove',{...hubStick,y:hubStick.y-40});
+  await p.waitForSelector('#interact[data-input="KeyE"]');
+  await touch('touchEnd');
+  await p.tap('#interact');
+  await p.tap('#map-screen .choice[data-index="0"]');
   await p.waitForFunction(() => document.querySelector('#zone-name').textContent === '浮空遗迹');
   await layout(p);
   await verifyRendering(p, 'balanced');
@@ -154,7 +164,8 @@ export async function mobile(open, url, output) {
   });
   await p.reload();
   await p.setViewportSize({width:320,height:568});
-  await p.tap('#start-btn');
+  await p.tap('#world-btn');
+  await p.tap('#map-screen .choice[data-index="2"]');
   await p.waitForSelector('#boss-hud');
   await p.waitForFunction(() => document.querySelector('#boss-name').textContent.includes('420/420'));
   await layout(p);

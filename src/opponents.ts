@@ -36,8 +36,8 @@ export interface Enemy extends Foe {
   sequence: number;
   action: { kind: Pattern; at: Point; duration: number; time: number; radius: number } | null;
 }
-const health = { sentinel: 44, stalker: 36, warden: 82, weaver: 48, sniper: 52, crawler: 30, tempest: 58, boss: 420 };
-const poise = { sentinel: 34, stalker: 28, warden: 92, weaver: 42, sniper: 38, crawler: 26, tempest: 46, boss: 180 };
+const health = { sentinel: 44, stalker: 36, warden: 82, weaver: 48, sniper: 52, crawler: 30, tempest: 58, mimic: 115, boss: 420 };
+const poise = { sentinel: 34, stalker: 28, warden: 92, weaver: 42, sniper: 38, crawler: 26, tempest: 46, mimic: 65, boss: 180 };
 export function createEnemy(f: Foe, id: number, scale: number): Enemy {
   const hp = Math.round((f.guardian ? 162 : health[f.kind]) * scale);
   const maxStagger = Math.round((f.guardian ? 120 : poise[f.kind]) * Math.sqrt(scale));
@@ -190,6 +190,8 @@ function decide(e: Enemy, d: number): Pattern | null {
   switch (e.kind) {
     case 'sentinel':
       return d < 15 ? 'bolt' : null;
+    case 'mimic':
+      return d < 2.7 && e.sequence%2 ? 'slam' : d < 7 ? 'lunge' : null;
     case 'stalker':
       return d < 5 ? 'lunge' : null;
     case 'warden':
@@ -221,6 +223,25 @@ export function advanceFoes(g: AetherfallGame, dt: number) {
   const p = g.player;
   for (const e of g.enemies) {
     if (e.dead || g.dormant(e)) continue;
+    if (e.training) {
+      // A fixed, non-lethal sparring partner. Keep the action until the
+      // parry check has run so its last wind-up frame is still counterable.
+      for (const key of ['cooldown','flash','stun','broken','revealed'] as const)
+        e[key] = Math.max(0,e[key]-dt);
+      if (e.stun) continue;
+      const d=dist(p,e);
+      e.facing=Math.atan2(p.x-e.x,e.z-p.z);
+      if (e.action) {
+        e.action.time-=dt;
+        if (e.action.time<=0) {
+          if (d<=e.action.radius && Math.abs(p.y-e.y)<1.65 && !g.precisionParry(e))
+            g.emit('guard',p);
+          e.action=null;
+          e.cooldown=1.8;
+        }
+      } else if (d<3.2 && !e.cooldown) begin(g,e,'slam');
+      continue;
+    }
     const decay = Math.exp(-dt * 11);
     e.x += e.knockback.x * (1 - decay) / 11;
     e.z += e.knockback.z * (1 - decay) / 11;
@@ -236,7 +257,7 @@ export function advanceFoes(g: AetherfallGame, dt: number) {
       e.stun = Math.max(e.stun, e.grounded);
     } else if (e.stun > 0) e.aiState = 'staggered';
     constrain(g,e);
-    if (e.stun || e.transition) continue;
+    if (e.stun || e.transition || g.awaitingIntro(e)) continue;
     if (e.action) {
       e.action.time -= dt;
       // Move during the final windup instead of teleporting to the impact point.
@@ -288,7 +309,8 @@ export function advanceFoes(g: AetherfallGame, dt: number) {
     e.x += vx * dt;
     e.z += vz * dt;
     constrain(g,e);
-    const support = g.world.floors.find((f) => contains(f, e));
+    const support = g.room==='elite' ? floorBelow(g.world.floors, e) :
+      g.world.floors.find((f) => contains(f, e));
     const y = support?.y ?? g.ground?.y ?? 0;
     if (!aerial) e.y += clamp(y - e.y, -dt * 4, dt * 4);
   }

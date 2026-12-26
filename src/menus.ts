@@ -1,6 +1,6 @@
 import type { ArchiveId, SaveData, Upgrade } from './types';
 import { LEVELS } from './levels';
-import { rank, upgrades, stats, cost, medals, bestiary, affixes, blessings, relics, supplies, type Blessing } from './progression';
+import { rank, upgrades, stats, archiveIds, archonIds, duos, fullCollection, masterTitle, cost, medals, bestiary, affixes, blessings, relics, supplies, type Blessing } from './progression';
 import { MAX_RANK, dailySeed } from './save';
 import { rooms, veteranMods } from './challenges';
 import { icon, crest } from './icons';
@@ -89,7 +89,8 @@ const controls = () => `<div class="controls">${(touch() ? [
   ['能量弹 · 吊晶开关', 'R'],
   ['锁定 / 取消', 'Tab'],
   ['互动 · 进入星门', 'E'],
-  ['旋转视角', '鼠标 / Z、C'],
+  ['精准格挡 / 爆发', 'C、V 或右键 / X'],
+  ['旋转视角', '鼠标 / Z'],
   ['调整距离', '滚轮'],
   ['暂停 · 释放指针', 'Esc / P'],
 ])
@@ -97,11 +98,11 @@ const controls = () => `<div class="controls">${(touch() ? [
   .join('')}</div>`;
 export const comboGuide = () => `<div class="combo-guide">${icon('sword')}<kbd>${touch()?'轻击':'Q'} ×3</kbd> › <kbd>${touch()?'重击':'F'} 破甲</kbd> › <kbd>${touch()?'冲刺':'⇧'} 闪避</kbd> › <kbd>${touch()?'能量弹':'R'}</kbd></div>`;
 const recordTime=(s:number)=>time(s)+'.'+String(Math.floor(s*100)%100).padStart(2,'0');
-function inventory(save:SaveData,discount=false) {
+function inventory(save:SaveData) {
   return `<div class="grid inventory">${(['heal','shock'] as const).map(k=>{
-    const item=supplies[k],price=Math.ceil(item.price*(discount?.6:1));
+    const item=supplies[k],price=item.price;
     return `<article><h3><kbd>${item.key}</kbd> ${item.name}</h3><p>${item.description} · 持有 ${save.supplies[k]}/99</p>
-    <button ${discount?'data-action':'data-stock'}="${k}" ${save.shards<price||save.supplies[k]>=99?'disabled':''}>补充 · ${price} 星屑</button></article>`;
+    <button data-stock="${k}" ${save.shards<price||save.supplies[k]>=99?'disabled':''}>补充 · ${price} 星屑</button></article>`;
   }).join('')}</div>`;
 }
 
@@ -109,16 +110,27 @@ function decision(g:AetherfallGame) {
   const option=(key:string,label:string,disabled=false)=>`<button data-action="${key}" ${disabled?'disabled':''}>${label}</button>`;
   switch(g.decision) {
     case 'blessing':return `<p>第 ${g.wave} 层 · ${rooms[g.room]}　选择一项祝福，效果可叠加，本次试炼内有效。</p>
-      <div class="blessings">${g.offers.map(k=>option(k,`${icon('gem')}<strong>${blessings[k][0]}</strong><small>${blessings[k][1]}</small>`)).join('')}</div>`;
-    case 'shop':return `<p>星屑商人 · 本层补给六折　余额 ${g.save.shards} 星屑</p>${inventory(g.save,true)}${option('leave','离开商店 · 开启星门')}`;
-    case 'event':return `<p>回声祭坛 · 选择祭献生命换取星屑，或接受一次治疗。当前生命 ${g.health} / ${g.maxHealth}</p>
-      <div class="buttons">${option('trade','献出 25 生命 · 获得 80 星屑',g.health<=25)}${option('rest','休息 · 恢复 60 生命')}</div>`;
+      <div class="blessings">${g.offers.map(k=>{
+        const synergy=Object.values(duos).find(d=>d.pair.some(key=>key===k) &&
+          d.pair.every(key=>key===k||g.blessings[key]));
+        return option(k,`${icon('gem')}<strong>${blessings[k][0]}</strong><small>${blessings[k][1]}</small>`+
+          (synergy?`<small class="duo">✧ ${synergy.name} · ${synergy.effect}</small>`:''));
+      }).join('')}</div>`;
     case 'ascend':return `<p>已征服第 ${g.wave} 层 · 可撤离并额外获得 ${20*g.wave+30} 星屑，或带着祝福继续。</p>
       <div class="buttons">${option('exit','撤离结算')}${option('next','进入下一层')}</div>`;
     case 'extract':return `<p>第 ${g.wave} 波完成 · 得分 ${g.score}。撤离可获得 ${Math.round(30*g.multiplier)} 星屑及可用首胜奖励。继续挑战将提高敌人强度，星屑倍率提升至 ×${g.multiplier+.25}。</p>
       <div class="buttons">${option('exit','撤离结算')}${option('next','继续三波')}</div>`;
     default: return '';
   }
+}
+
+const hubButton='<button data-index="0" data-mode="hub">星守圣所</button>';
+function enemyArchive(save:SaveData, title:string, ids:readonly ArchiveId[]) {
+  return `<h3>${title}　${ids.filter(k=>save.archives.includes(k)).length} / ${ids.length}</h3>
+    <div class="grid">${ids.map(id=>{
+      const [name,desc]=bestiary[id];
+      return `<article data-enemy="${id}">${save.archives.includes(id)?name+'<p>'+desc+'</p>':'未记录 · 击败后解锁'}</article>`;
+    }).join('')}</div>`;
 }
 
 export function panel(menu: Panel, save: SaveData, game: AetherfallGame | undefined, error: string) {
@@ -129,19 +141,21 @@ export function panel(menu: Panel, save: SaveData, game: AetherfallGame | undefi
     cp = save.checkpoint;
   switch (menu) {
     case 'pause':
-      body = `<p>${game!.level.name}　·　${game!.objective.label}　${game!.objective.count}</p>
+      body = `<p>${game!.zoneName}　·　${game!.objective.label}　${game!.objective.count}</p>
       ${game!.affixes.map(k=>`<small>${affixes[k].join(' · ')}</small> `).join('')}
       ${game!.mode==='tower'?`<p>本局祝福　${Object.entries(game!.blessings).map(([k,n])=>blessings[k as Blessing][0]+' ×'+n).join(' · ')}</p>`:''}
+      ${game!.duos.map(id=>`<p class="duo">✧ ${duos[id].name} · ${duos[id].effect}</p>`).join('')}
       <div class="buttons">
-        <button id="pause-resume" class="primary" data-close>继续远征</button>
+        <button id="pause-resume"  class="primary" data-close>继续远征</button>
         <button id="pause-map" data-menu="map">世界地图</button>
         <button id="pause-upgrade" data-menu="upgrade">角色与遗物</button>
         <button id="pause-settings" data-menu="settings">系统设置</button>
         <button data-menu="help">操作指南</button>
         <button data-menu="archive">成就与图鉴</button>
-        <button id="rescue">返回安全点（−10 生命）</button>
+        ${game!.mode==='hub'?'':hubButton}
+        <button id="rescue">${game!.mode==='hub'?'返回圣所入口':'返回安全点（−10 生命）'}</button>
         <button id="pause-title">返回标题</button>
-      </div><p>${game!.mode === 'story' ? '主线目标与收集进度会保留，重进时从安全点出发。' : '离开本局将结束挑战，主线进度不受影响。'}</p>`;
+      </div><p>${game!.mode==='hub'?'训练不会消耗补给或改写远征进度。':game!.mode === 'story' ? '主线目标与收集进度会保留，重进时从安全点出发。' : '离开本局将结束挑战，主线进度不受影响。'}</p>`;
       break;
     case 'help':
       body = `${comboGuide()}${controls()}<p>${touch() ? '移动时可同时按住技能键，锁定敌人后镜头会自动跟随。' : '点击画面锁定鼠标，也可按住右键拖动。'}金色标记指向主线目标，小地图上方为北。红色区域预告攻击，冲刺前段躲过伤害可刷新冲刺。</p><p>矿簇需要两次轻击或一次重击。失足会返回安全点，遇到卡位也可从暂停菜单返回。</p><p>滑翔进入青色风柱可以无消耗爬升。带裂纹的浮石踩踏 2.5 秒后下沉，4 秒后恢复。击碎共振矿簇可眩晕并破甲。前两关完成目标后还需击退星门卫队。</p>
@@ -151,6 +165,7 @@ export function panel(menu: Panel, save: SaveData, game: AetherfallGame | undefi
       break;
     case 'map':
       body = `<p>完成区域主线后穿过星门，即可免费解锁下一站。${cp ? '选择其他主线会替换当前检查点。' : ''}</p>
+      <div class="buttons"><button data-menu="trials">终局试炼</button><button data-menu="daily">每日挑战</button>${game?.mode==='hub'?'':hubButton}</div>
       <div id="level-cards">${LEVELS.map((l, i) => {
         const locked = i > save.level,
           done = save.cleared.includes(l.id);
@@ -172,7 +187,7 @@ export function panel(menu: Panel, save: SaveData, game: AetherfallGame | undefi
     case 'trials':
       body = `<p>独立挑战 · 不替换主线检查点。阵亡结束本局，已获得的物品和星屑保留。</p>
       <div class="grid">
-        <article><h3>星环试炼 · 无尽塔</h3><p>每层三选一祝福，探索浮岛、祭坛和折扣商店，每四层有守层首领。通过星门可撤离。</p><small>最高 ${save.records.floor} 层</small>
+        <article><h3>星环试炼 · 无尽塔</h3><p>每层三选一祝福，在展台购买补给或向双像献祭。每四层迎战首领，第五层起遭遇双词缀精英。通过星门可撤离。</p><small>最高 ${save.records.floor} 层</small>
         <button class="primary" id="launch-tower" data-mode="tower" data-index="0">进入试炼</button></article>
         <article><h3>执政官连战</h3><p>连续挑战晶窟领航员幻影、苍穹巨像与阿什拉。闪避交叉弹幕，跳过震波。</p>
         <button id="launch-rush" data-mode="rush" data-index="2">开始连战</button></article>
@@ -183,7 +198,8 @@ export function panel(menu: Panel, save: SaveData, game: AetherfallGame | undefi
       body = decision(game!);
       break;
     case 'upgrade':
-      body = `<div class="stats">${stat('可用星屑', save.shards)}${stat('角色等级', rank(save))}${stat('累计经验', save.xp)}${stat('最大生命', stats(save).maxHealth)}</div>
+      body = `${fullCollection(save)?'<h3 class="duo">✧ '+masterTitle+' · 星冕光环已装备</h3>':''}
+      <div class="stats">${stat('可用星屑', save.shards)}${stat('角色等级', rank(save))}${stat('累计经验', save.xp)}${stat('最大生命', stats(save).maxHealth)}</div>
       <p>每 150 经验提升一级，最大生命 +2，角色等级上限 30。遗物提升立即生效。</p>
       <div class="grid" id="upgrade-list">${(Object.keys(upgrades) as Upgrade[])
         .map((k) => {
@@ -200,26 +216,31 @@ export function panel(menu: Panel, save: SaveData, game: AetherfallGame | undefi
       }).join('')}</div><h3>战斗补给</h3>${inventory(save)}`;
       break;
     case 'archive':
-      body = `<p>成就　${Object.keys(medals).filter((k) => save.achievements.includes(k)).length} / ${Object.keys(medals).length}　·　达成时自动获得 20 星屑，可在标题展示 3 枚徽章</p>
+      body = `<p class="duo">${fullCollection(save)?'✧ 图鉴圆满 · '+masterTitle+' · 星冕光环已装备':
+        '击败所有敌人与执政官、获取每种祝福并遇见所有精英词缀，解锁「'+masterTitle+'」与星冕光环。'}</p>
+      <p>成就　${Object.keys(medals).filter((k) => save.achievements.includes(k)).length} / ${Object.keys(medals).length}　·　达成时自动获得 20 星屑，可在标题展示 3 枚徽章</p>
       <div class="grid medals">${Object.entries(medals)
         .map(
           ([key, [label, desc]]) =>
             `<article class="${save.achievements.includes(key) ? 'earned' : ''}"><strong>${save.achievements.includes(key) ? '✦' : '◇'}　${label}</strong><p>${desc}</p>${save.achievements.includes(key)?`<button data-badge="${key}" aria-pressed="${save.badges.includes(key)}" ${!save.badges.includes(key)&&save.badges.length>=3?'disabled':''}>${save.badges.includes(key)?'取消展示':'展示徽章'}</button>`:''}</article>`,
         )
         .join('')}</div>
-      <h3>敌人图鉴　${save.archives.length} / ${Object.keys(bestiary).length}</h3>
-      <div class="grid">${Object.entries(bestiary)
-        .map(
-          ([kind, [n, d]]) =>
-            `<article>${save.archives.includes(kind as ArchiveId) ? n + '<p>' + d + '</p>' : '未记录 · 击败后解锁'}</article>`,
-        )
-        .join('')}</div>
+      ${enemyArchive(save,'敌人图鉴',archiveIds)}
+      ${enemyArchive(save,'执政官',archonIds)}
+      <h3>精英词缀　${save.affixesSeen.length} / ${Object.keys(affixes).length}</h3>
+      <div class="grid">${Object.entries(affixes).map(([key,[label,desc]])=>{
+        const known=save.affixesSeen.includes(key);
+        return `<article data-affix="${key}" class="${known?'earned':''}">${known?label+'<p>'+desc+'</p>':'未记录 · 进入精英远征或双印角斗场'}</article>`;
+      }).join('')}</div>
       <h3 id="blessing-archive">试炼祝福图鉴</h3>
       <p>已遇见 ${save.blessingsSeen.length} / ${Object.keys(blessings).length}　·　已获取 ${save.blessingsTaken.length} / ${Object.keys(blessings).length}</p>
       <div class="grid">${Object.entries(blessings).map(([key,[label,desc]])=>{
         const acquired=save.blessingsTaken.includes(key),seen=save.blessingsSeen.includes(key);
         return `<article data-blessing="${key}" class="${acquired?'earned':''}"><strong>${seen?label:'未知祝福'}</strong><small>${acquired?'✦ 已获取':seen?'◇ 已遇见':'尚未遇见'}</small><p>${seen?desc:'在星环试炼的三选一中发现'}</p></article>`;
       }).join('')}</div>
+      <h3>双重共鸣 · 同时持有自动触发</h3>
+      <div class="grid">${Object.values(duos).map(d=>`<article><strong>${d.name}</strong>
+        <p>${d.pair.map(id=>blessings[id][0]).join(' ＋ ')}<br>${d.effect}</p></article>`).join('')}</div>
       <h3>秘藏　${save.discovered.length} / 3</h3>
       ${LEVELS.map((l) => `<p>${l.name}　·　${save.discovered.includes(l.id) ? l.treasure + '　' + l.lore : '前往升降台外侧的浮岛'}</p>`).join('')}`;
       break;
@@ -244,7 +265,7 @@ export function panel(menu: Panel, save: SaveData, game: AetherfallGame | undefi
       body = `<h3>${g.level.name}　·　${g.mode === 'daily' ? '猎场撤离 · 第 '+g.wave+' 波' : g.mode==='tower'?'星环试炼 · 第 '+g.wave+' 层':g.mode==='rush'?'执政官连战 · '+recordTime(g.elapsed):g.mode === 'veteran' ? '精英远征' : g.index === 2 ? '熔心重燃，群岛重归星轨。' : '下一站 · ' + LEVELS[g.index + 1].name}</h3>
         <div class="stats">${stat('评级',g.rating)}${stat('用时', time(g.elapsed))}${stat('受击次数',g.hits)}${stat('完美闪避',g.dodges)}${stat('最高连击', g.peak)}${stat('重启', g.deaths)}${stat('得分', g.score)}</div>
         <p>${g.mode === 'daily' ? (save.daily.stamp === g.stamp ? '今日最佳　' + save.daily.score : '已跨日 · 本次不计入今日成绩') : g.failed?'星轨断开 · 重新挑战可再度出发': g.mode==='rush'?'连战速通榜 · 最快 '+recordTime(save.records.rush[0]):g.level.lore}</p><p>星屑余额　${save.shards}　·　累计经验　${save.xp}</p>
-        <div class="buttons">${g.mode === 'story' && g.index < 2 ? `<button class="primary" data-index="${g.index + 1}">前往下一站</button>` : '<button data-menu="map">世界地图</button>'}<button id="retry">再次挑战</button><button data-menu="upgrade">角色与遗物</button><button id="pause-title">返回标题</button></div>`;
+        <div class="buttons">${g.mode === 'story' && g.index < 2 ? `<button class="primary" data-index="${g.index + 1}">前往下一站</button>` : '<button data-menu="map">世界地图</button>'}<button id="retry">再次挑战</button>${hubButton}<button data-menu="upgrade">角色与遗物</button><button id="pause-title">返回标题</button></div>`;
       break;
     }
     case 'error':

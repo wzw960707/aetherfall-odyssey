@@ -194,6 +194,80 @@ export async function scenes(open,output) {
       save.archives=['phantom','colossus'];
       const archive=panel('archive',save,tower,'');
       out.archive=['晶窟领航员幻影','苍穹巨像','试炼祝福图鉴','已获取','已遇见'].every(t=>archive.includes(t));
+      // Sample the actual eye and rendered banner at known fixed steps, even
+      // on software WebGL where a single animation frame can exceed 250 ms.
+      const movie=new AetherfallGame(save,2,'rush');
+      view.load(movie);draw(movie);
+      const far=view.camera.position.clone(), banner=document.querySelector('#boss-intro');
+      tick(movie,69);draw(movie);
+      const close=view.camera.position.clone();
+      out.movie=banner.textContent.includes('晶窟领航员幻影') &&
+        banner.textContent.includes('晶壁') && !banner.hidden && close.z<far.z-10 && Math.abs(close.x)>.05;
+      capture('archon-intro');
+      tick(movie,51);draw(movie);
+      out.returned=banner.hidden && view.camera.position.distanceTo(far)<.01 && movie.elapsed===0;
+      const story=new AetherfallGame(save,2);
+      view.load(story);
+      pose(story,story.world.arena.camp);tick(story,60);draw(story);
+      out.storyIntro=!banner.hidden && banner.textContent.includes('熔心执政官');
+      const sim=new AetherfallGame(save,0,'tower',new Date(),false,146);
+      const {blessings,affixes,bestiary}=await import('/src/progression.ts');
+      save.archives=Object.keys(bestiary).filter(k=>k!=='mimic');
+      save.affixesSeen=Object.keys(affixes);
+      save.blessingsTaken=Object.keys(blessings);
+      save.shards=400;
+      const hues=[],lights=[],rooms=[];
+      for(let depth=1;depth<=5;depth++){
+        // Seed one deterministic pair while retaining the ordinary blessing UI.
+        if(depth===1)sim.offers=['blade','prism','drain'];
+        if(depth===2)sim.offers=['prism','vigor','life'];
+        sim.choose(sim.offers[0]);
+        view.load(sim);draw(sim);
+        rooms.push(sim.room);
+        hues.push(view.scene.fog.color.getHex());
+        lights.push(view.scenery.sun.color.getHex());
+        if(depth===2)out.duo=document.querySelector('#buffs').textContent.includes('碎星折射');
+        capture('room-'+sim.room);
+        const near=kind=>{
+          const l=sim.world.landmarks.find(l=>l.kind===kind);
+          pose(sim,{...l,z:l.z+1.75});draw(sim);
+          return document.querySelector('#interact').textContent;
+        };
+        if(sim.room==='shop'){
+          const pedestal=named('landmark-heal');
+          out.merchant=!!named('landmark-merchant') && !!named('landmark-shock') &&
+            !!named('landmark-blessing') && pedestal.children.length>2 && sim.ground.sides===8;
+          const price=near('heal');
+          const old=save.shards;
+          tap(sim,'KeyE');draw(sim);
+          out.sale=!sim.decision && price.includes('21 星屑') && price.includes('50%') &&
+            save.shards===old-21 && save.supplies.heal===1 && sim.prompt.includes('售罄');
+          capture('pedestal-sold');
+        } else if(sim.room==='event') {
+          out.statues=named('landmark-offering').position.x<0 && named('landmark-chest').position.x>0;
+          out.offering=near('offering').includes('25 生命');
+          const left=new AetherfallGame(loadSave(),0,'tower',new Date(),false,146);
+          left.wave=depth-1;left.decision='ascend';left.choose('next');left.choose(left.offers[0]);
+          pose(left,left.world.landmarks.find(l=>l.kind==='offering'));tap(left,'KeyE');
+          out.offering=out.offering && left.eventBranch==='offering' && left.ready &&
+            left.health===left.maxHealth-25 && !left.decision;
+          near('chest');
+          tap(sim,'KeyE');draw(sim);
+          out.mimic=!sim.ready && !!named('construct-mimic') && !sim.decision;
+          capture('chest-mimic');
+          sim.damageEnemy(sim.enemies[0],999);tick(sim,10);draw(sim);
+          out.aura=sim.ready && named('master-aura').visible &&
+            document.querySelector('#hero-title').textContent==='万象星主';
+        } else {
+          if(sim.room==='boss')out.throne=!!named('core-arena') && !!named('construct-phantom');
+          if(sim.room==='elite')out.elite=!!named('cover-shaft') &&
+            ['疾速','共鸣护盾'].every(s=>document.querySelector('#buffs').textContent.includes(s));
+          sim.enemies.forEach(e=>e.dead=true);tick(sim,1);
+        }
+        pose(sim,sim.world.portal);tap(sim,'KeyE');
+        if(depth<5)sim.choose('next');
+      }
+      out.palettes=[hues,lights,rooms].every(list=>new Set(list).size===5);
       out.gl=c.getContext('webgl2').getError();
       view.clear();
       return {...out,frames};
@@ -208,6 +282,9 @@ export async function scenes(open,output) {
     assert.deepEqual(result.heights,['▲','▼']);
     assert.match(result.status,/晕.*破/);
     for(const flag of ['phantom','giant','band','heal','rest','archive','arc','guide','loot','wind','debris','flock','beacon','cleared','extracted'])assert.ok(result[flag],flag);
+    for(const flag of ['movie','returned','storyIntro','duo','merchant','sale','statues','offering','mimic',
+      'aura','throne','elite','palettes'])assert.ok(result[flag],flag);
+    console.log('Five tower geometries and light palettes, live purchases, twin shrines, mimic, duo, aura and both camera intros verified');
     assert.equal(result.gl,0);
     assert.deepEqual(result.choices,['exit','next']);
     assert.match(result.dailyBoss,/阿什拉/);

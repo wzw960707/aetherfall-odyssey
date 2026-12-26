@@ -41,6 +41,14 @@ export async function expansion(open,url,output) {
   assert.equal((await saved()).shards,0);
   await click('#confirm-import');
   await click('#archive-btn');
+  const collection=await p.evaluate(()=>({
+    archives:[...document.querySelectorAll('[data-enemy]')].map(n=>n.dataset.enemy),
+    affixesSeen:[...document.querySelectorAll('[data-affix]')].map(n=>n.dataset.affix),
+    blessingsTaken:[...document.querySelectorAll('[data-blessing]')].map(n=>n.dataset.blessing),
+  }));
+  assert.equal(collection.archives.length,11);
+  assert.ok(collection.blessingsTaken.length>=15);
+  assert.equal(collection.affixesSeen.length,3);
   await click('[data-badge="strike"]');
   await esc();
   assert.match(await p.textContent('#showcase'),/初斩/);
@@ -88,6 +96,9 @@ export async function expansion(open,url,output) {
   await click('#trials-btn');
   await click('#launch-rush');
   await p.waitForFunction(()=>document.querySelector('#boss-name').textContent.includes('晶窟领航员幻影'));
+  await wait('#boss-intro');
+  assert.match(await p.textContent('#intro-name'),/晶窟领航员幻影/);
+  assert.match(await p.textContent('#intro-subtitle'),/晶壁/);
   await shot('rush');
   await p.keyboard.press('p');
   await click('#pause-title');
@@ -103,6 +114,49 @@ export async function expansion(open,url,output) {
   assert.match(await p.textContent('#pause-screen'),/平台边缘/);
   await click('#pause-title');
   assert.deepEqual((await saved()).checkpoint,checkpoint);
+  // Import a complete codex and enter the sanctuary through the chart menu,
+  // retaining the existing campaign checkpoint. Exercise real movement and E.
+  await click('#settings-btn');
+  await upload(JSON.stringify({...await saved(),...collection}));
+  await wait('#import-screen');
+  await click('#confirm-import');
+  assert.match(await p.textContent('#showcase'),/万象星主/);
+  await click('#world-btn');
+  await click('#map-screen [data-mode="hub"]');
+  await p.waitForFunction(()=>document.querySelector('#zone-name').textContent==='星守圣所');
+  assert.match(await p.textContent('#hero-title'),/万象星主/);
+  const diagonal=async (key,condition)=>{
+    await p.keyboard.down(key);
+    await p.keyboard.down('w');
+    await p.waitForFunction(condition);
+    await p.keyboard.up('w');
+    await p.keyboard.up(key);
+  };
+  await diagonal('a',()=>document.querySelector('#interact').textContent.includes('锻造台'));
+  await p.keyboard.press('e');
+  await wait('#upgrade-screen');
+  assert.match(await p.textContent('#upgrade-screen'),/星冕光环/);
+  await click('[data-buy="core"]');
+  await esc();
+  await wait('#hud:not([inert])');
+  assert.equal((await saved()).upgrades.core,1);
+  await p.keyboard.press('p');
+  await click('#rescue');
+  await wait('#hud:not([inert])');
+  await diagonal('d',()=>!document.querySelector('#training').hidden);
+  await p.keyboard.press('Tab');
+  await p.keyboard.down('w');
+  await p.keyboard.down('q');
+  await p.waitForFunction(()=>parseFloat(document.querySelector('#dps').textContent)>0);
+  await p.keyboard.up('w');
+  await p.waitForFunction(()=>!document.querySelector('#combo').hidden);
+  await p.keyboard.up('q');
+  assert.match(await p.textContent('#training-hit'),/单次 [1-9]/);
+  await shot('training');
+  await p.keyboard.press('p');
+  await click('#pause-title');
+  assert.deepEqual((await saved()).checkpoint,checkpoint);
+  console.log('Master profile, hub anvil, training DPS, hit readout and checkpoint verified');
   await p.close();
   console.log('Backup, badges, relic slots, consumables, guards, healing compass, trial rooms, rush and veteran verified');
 }

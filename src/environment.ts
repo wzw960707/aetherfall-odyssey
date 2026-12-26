@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { flat, group, part, place, tube } from './geometry';
-import { gem, radiance, surface } from './materials';
+import { radiance, surface } from './materials';
 import { randomSequence, type Floor } from './levels';
 import type { AetherfallGame, Event } from './game';
 
@@ -104,7 +104,7 @@ export function surroundings(scene:T.Scene,g:AetherfallGame) {
     };
   });
   const rubble=new T.InstancedMesh(new T.IcosahedronGeometry(1,0),surface('rock',g.level.stone),36);
-  const flock=new T.InstancedMesh(new T.OctahedronGeometry(1),radiance(g.level.accent,3),48);
+  const flock=new T.InstancedMesh(new T.OctahedronGeometry(1),radiance(g.palette?.accent??g.level.accent,3),48);
   rubble.name='ruin-fragments';flock.name='distant-lights';
   if(g.index!==1)scene.add(rubble,flock);
   const debris=Array.from({length:rubble.count},()=>({
@@ -112,9 +112,9 @@ export function surroundings(scene:T.Scene,g:AetherfallGame) {
   }));
   const gate=g.world.portal;
   const beacon=group(scene,gate.x,gate.y,gate.z-8);
-  beacon.visible=g.index!==1 && g.mode!=='rush';
+  beacon.visible=g.index!==1 && g.mode!=='rush' && g.mode!=='hub';
   beacon.name='gate-beacon';
-  const glow=radiance(g.level.accent,2,.22);
+  const glow=radiance(g.palette?.accent??g.level.accent,2,.22);
   part(beacon,'pillar',glow,0,16,0,.53,34,.53);
   part(beacon,'pillar',radiance(0xffefc1,3,.5),0,16,0,.093,36,.093);
   const guide=new T.InstancedMesh(new T.OctahedronGeometry(1),radiance(0xffd24f,3),28);
@@ -124,20 +124,9 @@ export function surroundings(scene:T.Scene,g:AetherfallGame) {
   }
   guide.name='gate-guide';
   scene.add(guide);
-  const station=group(scene);
-  if(g.station){
-    place(station,g.station);
-    const coin=radiance(g.room==='shop'?0xffc44b:0xb979ff,2.3);
-    flat(station,'ring',coin,0,.06,0,1.85);
-    part(station,'pillar',surface('metal',0x6a608f),0,.37,0,.66,.74,.66);
-    part(station,'ring',coin,0,1.8,0,.93);
-    part(station,'jewel',gem(g.room==='shop'?0xffbe59:0x9872ff),0,1.8,0,.42,.79,.42);
-  }
   const o=new T.Object3D();
   return (t:number)=>{
     winds.forEach(update=>update(t));
-    station.visible=!!g.station&&!g.floorCleared;
-    station.rotation.y=t*.57;
     glow.opacity=.22+.07*Math.sin(t*1.68);
     debris.forEach(({a,r,h,s},i)=>{
       const yaw=a+.008*t;

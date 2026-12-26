@@ -7,7 +7,7 @@ import { bright, disposeScene, flat, group, part, place } from './geometry';
 import { landscape } from './scenery';
 import { clamp, contains, dist, floorBelow } from './levels';
 import { softSpot } from './materials';
-import type { AetherfallGame, Event } from './game';
+import { BOSS_INTRO_SECONDS, type BossIntro, type AetherfallGame, type Event } from './game';
 import type { Point, SaveData } from './types';
 
 type Quality = SaveData['settings']['quality'];
@@ -39,6 +39,23 @@ function hazardModel(parent: T.Object3D) {
   }
   return { obj, telegraph, meteor, rim, band, wave };
 }
+// Absolute time keeps the pan and the return independent of the render rate.
+// Blend both the eye and the look target, leaving the follow camera untouched.
+export function introShot(intro:BossIntro, player:Point) {
+  const t=clamp(1-intro.remaining/BOSS_INTRO_SECONDS,0,1);
+  const smooth=T.MathUtils.smoothstep;
+  const blend=smooth(t,0,.5)*(1-smooth(t,.69,1));
+  const boss=intro.boss;
+  const angle=Math.atan2(player.x-boss.x,player.z-boss.z)+.55-.86*smooth(t,0,.87);
+  const radius=8.2-2.75*smooth(t,.08,.75);
+  return {
+    blend,
+    eye:new T.Vector3(boss.x+Math.sin(angle)*radius,boss.y+3.2-1.9*smooth(t,0,.8),
+      boss.z+Math.cos(angle)*radius),
+    target:new T.Vector3(boss.x,boss.y+1.87,boss.z),
+  };
+}
+
 export class View {
   private readonly renderer: T.WebGLRenderer;
   private readonly hdr: boolean;
@@ -119,7 +136,7 @@ export class View {
     this.scenery = landscape(this.scene, g);
     this.effects=combatEffects(this.scene);
     this.hero = warden(this.scene);
-    this.light = new T.PointLight(g.level.accent, 0, 6);
+    this.light = new T.PointLight(g.palette?.accent??g.level.accent, 0, 6);
     this.scene.add(this.light);
     this.groundShadow = flat(this.scene, 'slab', softSpot(0x0c1024, 0.63), 0, 0.05, 0, 1.55);
     this.sparks = new T.InstancedMesh(new T.OctahedronGeometry(1), bright(0xffffff), 160);
@@ -251,6 +268,13 @@ export class View {
           );
         }
       }
+    }
+    if (g.bossIntro && g.save.settings.motion && !this.reducedMotion.matches) {
+      const {blend,eye,target}=introShot(g.bossIntro,p);
+      pos.lerp(eye,blend);
+      this.camera.lookAt(target.lerp(this.focus,1-blend));
+      this.shake=0;
+      return;
     }
     if (g.save.settings.motion && !this.reducedMotion.matches && this.shake > 0) {
       pos.x += this.shake * (Math.random() - 0.5);

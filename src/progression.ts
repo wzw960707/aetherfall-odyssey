@@ -15,6 +15,7 @@ export const bestiary: Record<ArchiveId, [string, string]> = {
   sniper: ['裂光狙击者', '锁定线会在 1.5 秒内收窄并变亮。利用石柱遮挡或在光束发射前冲刺。'],
   crawler: ['脉冲爬兽', '靠近后进入一秒倒计时。蓄力重击将它击飞，可让脉冲反伤周围敌人。'],
   tempest: ['风暴飞灵', '盘旋在空中投下风刃。能量弹命中后会坠地两秒并暴露弱点。'],
+  mimic: ['噬星宝箱', '藏在右侧雕像的封印中。箱盖张开时准备格挡扑咬，或侧闪避开吞噬。'],
   phantom: ['晶窟领航员幻影', '幽蓝晶翼间的星环会召唤折射镜。紫色光路交叉前，向两条射线之间的空隙移动。'],
   colossus: ['苍穹巨像', '金赤核心蓄力时双锤高举。等扩散的金色震波靠近，再起跳越过亮环。'],
   boss: ['熔心执政官', '每损失三分之一核心切换形态。避开火雨，冲刺穿过扇形弹幕。'],
@@ -48,7 +49,7 @@ export const medals = {
   strike: ['初斩', '击败任意敌人'],
   chain: ['流星', '达成 8 连击'],
   dodge: ['擦肩', '完美闪避一次'],
-  scholar: ['群敌录', '记录全部六种敌人'],
+  scholar: ['群敌录', '记录六种敌人'],
   explorer: ['旧日回声', '寻获三件隐藏遗物'],
   journey: ['归航', '通过三个区域'],
   clean: ['凌空', '无阵亡无坠落完成远征'],
@@ -100,8 +101,31 @@ export const blessings = {
   speed: ['流光印','攻击与蓄力速度 +15%'],
   vigor: ['回风','动能恢复速度 +35%'],
   drain: ['余烬','每次击杀恢复 8 点生命'],
+  aegis: ['陨铁甲','受击伤害 −12%，最多减免 60%'],
+  blink: ['跃迁靴','冲刺冷却 −0.1 秒，最低 0.25 秒'],
+  comet: ['彗星坠','俯冲冲击波半径 +1 米，伤害 +16'],
+  focus: ['聚能环','每次命中额外积攒 4 点爆发能量'],
+  hammer: ['裂甲锤','重击削韧 +50%'],
+  ember: ['炽星火','能量弹命中点燃敌人 2 秒，叠加延长燃烧'],
+  harvest: ['拾光匣','拾取半径 +1 米，击杀额外获得 4 星屑'],
+  riposte: ['返照镜','精准格挡时恢复 12 生命'],
+  finisher: ['弦月斩','轻击第三段额外造成 20 点伤害'],
+  tide: ['潮汐石','完美闪避后获得 3 秒过载，技能免耗'],
+
 } as const;
 export type Blessing = keyof typeof blessings;
+export const duos = {
+  nova: { pair: ['blade','prism'], name: '碎星折射', effect: '轻击第三段追加一枚棱镜弹' },
+  renewal: { pair: ['life','drain'], name: '不灭枝', effect: '击杀额外恢复最大生命的 5%' },
+  impact: { pair: ['comet','hammer'], name: '天崩', effect: '蓄力重击命中时额外造成 32 点伤害' },
+  mirror: { pair: ['aegis','riposte'], name: '金刚镜', effect: '精准格挡获得一次护盾' },
+  vortex: { pair: ['blink','tide'], name: '潮汐回旋', effect: '完美闪避同时冲击周围敌人并破甲' },
+} as const satisfies Record<string, {pair: readonly [Blessing,Blessing]; name:string; effect:string}>;
+export type Duo = keyof typeof duos;
+export function resonances(build: Partial<Record<Blessing,number>>) {
+  return (Object.keys(duos) as Duo[]).filter(id=>duos[id].pair.every(key=>!!build[key]));
+}
+
 export const affixes = {
   wind:['狂风','平台边缘有侧向风力'],
   shell:['共鸣护盾','矿簇 7 米内敌人减伤 40%'],
@@ -109,3 +133,17 @@ export const affixes = {
 } as const;
 export type Affix = keyof typeof affixes;
 export const bossNames = { ash:'阿什拉 · 熔心执政官', phantom:'晶窟领航员幻影', colossus:'苍穹巨像' };
+
+export const bossSubtitles = {
+  ash:'守望最后一颗恒星的铸火者',
+  phantom:'折射于千面晶壁的失落航标',
+  colossus:'托起群岛的初代守门人',
+};
+export const masterTitle = '万象星主';
+export const archiveIds = (Object.keys(bestiary) as ArchiveId[]).filter(id=>!['boss','phantom','colossus'].includes(id));
+export const archonIds = ['boss','phantom','colossus'] as const;
+export function fullCollection(save: SaveData) {
+  return [...archiveIds,...archonIds].every(id=>save.archives.includes(id)) &&
+    Object.keys(blessings).every(id=>save.blessingsTaken.includes(id)) &&
+    Object.keys(affixes).every(id=>save.affixesSeen.includes(id));
+}

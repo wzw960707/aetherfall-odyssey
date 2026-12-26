@@ -2,7 +2,7 @@ import * as T from 'three';
 import { combatEffects } from './environment';
 import { waveWidth } from './opponents';
 import { Bloom } from './lighting';
-import { construct, warden } from './models';
+import { construct, gltfController, loadGLB, readModelManifest, warden, type ModelController, type ModelRole } from './models';
 import { bright, disposeScene, flat, group, part, place } from './geometry';
 import { landscape } from './scenery';
 import { clamp, contains, dist, floorBelow } from './levels';
@@ -53,8 +53,11 @@ export class View {
   private readonly direction = new T.Vector3();
   private readonly projected = new T.Vector3();
   private scenery?: ReturnType<typeof landscape>;
-  private hero?: ReturnType<typeof warden>;
-  private readonly foes = new Map<string, ReturnType<typeof construct>>();
+  private hero?: ModelController;
+  private readonly foes = new Map<string, ModelController>();
+  private readonly glbAssets = new Map<ModelRole, import('three/addons/loaders/GLTFLoader.js').GLTF>();
+  private readonly glbControllers = new Map<string, ModelController>();
+  private modelGeneration = 0;
   private effects?: ReturnType<typeof combatEffects>;
   private readonly bolts: ReturnType<typeof boltModel>[] = [];
   private readonly hazards: ReturnType<typeof hazardModel>[] = [];
@@ -77,6 +80,10 @@ export class View {
     this.resize();
   }
   clear() {
+    this.modelGeneration++;
+    for (const controller of this.glbControllers.values()) controller.dispose();
+    this.glbControllers.clear();
+    this.glbAssets.clear();
     this.scene.environment = null;
     this.environment?.dispose();
     this.environment = undefined;
@@ -94,6 +101,24 @@ export class View {
         0;
     this.snap = true;
     this.cursor = this.shake = 0;
+  }
+  private async loadOptionalModels(generation: number) {
+    const manifest = await readModelManifest();
+    await Promise.all((Object.entries(manifest) as [ModelRole, string][]).map(async ([role, url]) => {
+      try {
+        const gltf = await loadGLB(url);
+        if (generation !== this.modelGeneration) return;
+        this.glbAssets.set(role, gltf);
+        if (role === 'warden' && this.hero) {
+          this.hero.root.visible = false;
+          this.glbControllers.set('warden', gltfController(this.scene, gltf, role));
+          this.scene.getObjectByName('weapon-trail-mesh')?.traverse(object => { object.visible = false; });
+        }
+      } catch {
+        // Missing, malformed or partially downloaded GLBs simply keep the
+        // procedural rig. The optional directory is never a boot dependency.
+      }
+    }));
   }
   load(g: AetherfallGame) {
     this.clear();
@@ -119,6 +144,7 @@ export class View {
       this.ghosts.push(ghost);
     }
     this.quality(g.save.settings.quality);
+    void this.loadOptionalModels(this.modelGeneration);
   }
   quality(mode: Quality) {
     const changeShadows=this.renderer.shadowMap.enabled !== (mode !== 'low');
@@ -243,7 +269,10 @@ export class View {
     const ground = g.ground ?? floorBelow(g.world.floors, p);
     const plate = g.world.nodes.find(n => n.kind === 'plate' && n.y === ground?.y && dist(n,p) < 1.45);
     const support = plate ? (plate.hp ? 0.22 : 0.143) * clamp((1.45-dist(plate,p))/0.32, 0, 1) : 0;
-    this.hero!(g, ground ? Math.max(0, ground.y + support - p.y) : 0);
+    const heroSupport = ground ? Math.max(0, ground.y + support - p.y) : 0;
+    this.hero!(g, heroSupport, dt);
+    const glbHero = this.glbControllers.get('warden');
+    if (glbHero) glbHero(g, heroSupport, dt);
     if (this.light) this.light.intensity *= Math.exp(-dt * 10);
     this.groundShadow!.visible = !!ground;
     if (ground) this.groundShadow!.position.set(p.x, ground.y + support + 0.033, p.z);
@@ -258,12 +287,24 @@ export class View {
     const used=new Set<string>();
     for(const e of g.enemies) {
       if(e.dead||g.dormant(e))continue;
-      const role=e.guardian?'guard':e.bossType??e.kind;
-      const n=counts.get(role)??0, key=role+n;
-      counts.set(role,n+1);
+      const roleKey=e.guardian?'guard':e.bossType??e.kind;
+      const n=counts.get(roleKey)??0, key=roleKey+n;
+      counts.set(roleKey,n+1);
       used.add(key);
       if(!this.foes.has(key))this.foes.set(key,construct(this.scene,e));
-      this.foes.get(key)!(g,e);
+      const fallback = this.foes.get(key)!;
+      fallback(g,e,dt);
+      const enemyRole = (e.bossType ?? (e.kind === 'boss' ? 'ash' : undefined)) as ModelRole | undefined;
+      const asset = enemyRole ? this.glbAssets.get(enemyRole) : undefined;
+      if (asset) {
+        let glb = this.glbControllers.get(key);
+        if (!glb) {
+          glb = gltfController(this.scene, asset, enemyRole!, true);
+          this.glbControllers.set(key, glb);
+        }
+        fallback.root.visible = false;
+        glb(g,e,dt);
+      }
     }
     for(const [key,update] of this.foes)if(!used.has(key))update(g);
     while (this.bolts.length < g.bolts.length) this.bolts.push(boltModel(this.scene));

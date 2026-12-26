@@ -1,9 +1,136 @@
 import * as T from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
 import { bright, flat, fuse, group, lathe, part, place, plume, relief, tube } from './geometry';
 import { gem, radiance, softSpot, surface } from './materials';
 import type { AetherfallGame } from './game';
 import { contains } from './levels';
 import {mirrors, waveRange, type Enemy} from './opponents';
+
+/** Animation names shared by shipped GLBs and the procedural fallback. */
+export const MODEL_ANIMATION_NAMES = [
+  'Idle', 'Run', 'Jump', 'Glide', 'Attack1', 'Attack2', 'Attack3', 'Heavy', 'Dash', 'Hit', 'Death',
+] as const;
+export type ModelAnimationName = typeof MODEL_ANIMATION_NAMES[number];
+export type ModelRole = 'warden' | 'ash' | 'phantom' | 'colossus';
+export type ModelManifest = Partial<Record<ModelRole, string>>;
+
+/** A model controller has the same call shape as the procedural generators. */
+export interface ModelController {
+  (game: AetherfallGame, target?: Enemy | number, dt?: number): void;
+  root: T.Object3D;
+  mixer?: T.AnimationMixer;
+  dispose(): void;
+}
+
+/** Read an optional manifest. An empty manifest is a valid installation. */
+export async function readModelManifest(): Promise<ModelManifest> {
+  try {
+    const response = await fetch('/models/manifest.json', { cache: 'no-store' });
+    if (!response.ok) return {};
+    const value: unknown = await response.json();
+    if (!value || typeof value !== 'object') return {};
+    const manifest: ModelManifest = {};
+    for (const role of ['warden', 'ash', 'phantom', 'colossus'] as const) {
+      const path = (value as Record<string, unknown>)[role];
+      if (typeof path === 'string' && /\.glb(?:\?|$)/i.test(path)) manifest[role] = path;
+    }
+    return manifest;
+  } catch {
+    // A packaged game may omit the optional directory entirely.
+    return {};
+  }
+}
+
+export function loadGLB(url: string): Promise<import('three/addons/loaders/GLTFLoader.js').GLTF> {
+  const loader = new GLTFLoader();
+  return new Promise((resolve, reject) => loader.load(url, resolve, undefined, () => reject(new Error('glb-load-failed'))));
+}
+
+function prepareGLTF(root: T.Object3D) {
+  root.traverse(object => {
+    if (!(object instanceof T.Mesh)) return;
+    object.castShadow = object.receiveShadow = true;
+    const materials = Array.isArray(object.material) ? object.material : [object.material];
+    for (const material of materials) {
+      if (material instanceof T.MeshStandardMaterial || material instanceof T.MeshPhysicalMaterial) {
+        material.envMapIntensity = Math.max(material.envMapIntensity || 0, 1.15);
+      }
+    }
+  });
+}
+
+function animationName(game: AetherfallGame, enemy?: Enemy): ModelAnimationName {
+  if (enemy?.dead) return 'Death';
+  if (enemy) {
+    if (enemy.flash > 0) return 'Hit';
+    if (enemy.action?.kind === 'lunge') return 'Dash';
+    if (enemy.action) return enemy.action.kind === 'slam' || enemy.action.kind === 'quake' ? 'Heavy' : 'Attack1';
+    return 'Idle';
+  }
+  if (game.hurtFlash > 0) return 'Hit';
+  if (game.dashTimer > 0) return 'Dash';
+  if (game.gliding) return 'Glide';
+  if (!game.ground) return 'Jump';
+  if (game.attackTime > 0) return game.charge ? 'Heavy' : `Attack${Math.max(1, Math.min(3, game.chain))}` as ModelAnimationName;
+  return Math.hypot(game.velocity.x, game.velocity.z) > 1.1 ? 'Run' : 'Idle';
+}
+
+/** Build a controller around a GLB and cross-fade its named clips safely. */
+export function gltfController(
+  scene: T.Object3D,
+  gltf: import('three/addons/loaders/GLTFLoader.js').GLTF,
+  role: ModelRole,
+  clone = false,
+): ModelController {
+  const root = clone ? cloneSkeleton(gltf.scene) : gltf.scene;
+  root.name = `gltf-${role}`;
+  prepareGLTF(root);
+  const mixer = new T.AnimationMixer(root);
+  const actions = new Map<string, T.AnimationAction>();
+  for (const clip of gltf.animations) {
+    const action = mixer.clipAction(clip);
+    action.enabled = true;
+    actions.set(clip.name, action);
+  }
+  let current = '';
+  const update = ((game: AetherfallGame, target?: Enemy | number, dt = 0) => {
+    const enemy = typeof target === 'object' ? target : undefined;
+    if (enemy) {
+      root.visible = !enemy.dead && !game.dormant(enemy);
+      if (!root.visible) return;
+      place(root, enemy);
+      root.rotation.y = -enemy.facing;
+    } else {
+      root.visible = true;
+      place(root, game.player, typeof target === 'number' ? target : 0);
+      root.rotation.y = -game.facing;
+    }
+    const name = animationName(game, enemy);
+    if (name !== current) {
+      actions.get(current)?.fadeOut(.11);
+      const next = actions.get(name);
+      if (next) next.reset().fadeIn(.11).play();
+      current = name;
+    }
+    mixer.update(Math.max(0, dt));
+  }) as ModelController;
+  update.root = root;
+  update.mixer = mixer;
+  update.dispose = () => {
+    mixer.stopAllAction();
+    root.removeFromParent();
+  };
+  scene.add(root);
+  return update;
+}
+
+function controller(update: (game: AetherfallGame, target?: Enemy | number, dt?: number) => void, root: T.Object3D): ModelController {
+  const result = update as ModelController;
+  result.root = root;
+  result.dispose = () => {};
+  return result;
+}
 
 function mantle(body:T.Group,streamer:boolean){
   const fabric=surface('cloth');
@@ -198,6 +325,34 @@ export function warden(scene:T.Object3D){
   }
   part(sword,'jewel',white,0,-.734,.023,.017,.46,.012);
   fuse(sword);
+  // The trail is a real ribbon mesh fed by historical grip/tip world frames.
+  // It remains independent of the sword hierarchy so old frames are not
+  // transformed a second time when the arm pivots.
+  const trailSegments = 14;
+  const trailPositions = new Float32Array((trailSegments + 1) * 2 * 3);
+  const trailUvs = new Float32Array((trailSegments + 1) * 2 * 2);
+  for (let i = 0; i <= trailSegments; i++) {
+    const u = i / trailSegments;
+    trailUvs[(i * 2) * 2] = u;
+    trailUvs[(i * 2) * 2 + 1] = 0;
+    trailUvs[(i * 2 + 1) * 2] = u;
+    trailUvs[(i * 2 + 1) * 2 + 1] = 1;
+  }
+  const trailGeometry = new T.BufferGeometry();
+  trailGeometry.setAttribute('position', new T.BufferAttribute(trailPositions, 3));
+  trailGeometry.setAttribute('uv', new T.BufferAttribute(trailUvs, 2));
+  const weaponMaterial = new T.MeshBasicMaterial({
+    color: 0x67f7ff, transparent: true, opacity: 0, depthWrite: false,
+    side: T.DoubleSide, blending: T.AdditiveBlending,
+  });
+  const trail = new T.Mesh(trailGeometry, weaponMaterial);
+  trail.name = 'weapon-trail-mesh';
+  trail.frustumCulled = false;
+  scene.add(trail);
+  const trailHistory = Array.from({ length: trailSegments + 1 }, () => ({
+    grip: new T.Vector3(), tip: new T.Vector3(),
+  }));
+  const trailGrip = new T.Vector3(), trailTip = new T.Vector3(), trailLocal = new T.Vector3();
   const shield=part(root,'orb',bright(0x73eeff,.16),0,1,0,.86,1.14,.86);
   const arc=new T.RingGeometry(.67,1,60,2,-1.5,Math.PI*1.23);
   const uv=arc.getAttribute('uv');
@@ -208,7 +363,8 @@ export function warden(scene:T.Object3D){
     for(let j=0;j<6;j++)part(wing,plume([[0,0,0],[s*.68,.18,.18*j],[s*(2.21-j*.216),.39-.081*j,.36+j*.23]],.112,.076,[0,0,1]),j===0?white:cyan);
     fuse(wing);return wing;
   });
-  return (g:AetherfallGame,support=0)=>{
+  const update = (g:AetherfallGame,target?:Enemy|number,dt=0)=>{
+    const support = typeof target === 'number' ? target : 0;
     place(root,g.player,support);root.rotation.y=-g.facing;
     const speed=Math.min(1,Math.hypot(g.velocity.x,g.velocity.z)/6.8),t=g.elapsed;
     const wave=Math.sin(t*13),attack=g.attackTime/(g.attackDuration||1),swing=Math.sin(attack*Math.PI);
@@ -241,6 +397,31 @@ export function warden(scene:T.Object3D){
       body.position.y+=lift;
     }
     sword.rotation.set(-.82+swing*1.87,-.12,.76+attack*.39);
+    root.updateWorldMatrix(true, true);
+    sword.getWorldPosition(trailGrip);
+    trailLocal.set(0, -1.38, 0);
+    trailTip.copy(trailLocal);
+    sword.localToWorld(trailTip);
+    const activeTrail = attack > 0 || g.charge > 0 || g.dashTimer > 0;
+    if (activeTrail) {
+      trailHistory.unshift({ grip: trailGrip.clone(), tip: trailTip.clone() });
+      trailHistory.pop();
+    } else {
+      for (const frame of trailHistory) {
+        frame.grip.lerp(trailGrip, Math.min(1, dt * 18 + .12));
+        frame.tip.lerp(trailTip, Math.min(1, dt * 18 + .12));
+      }
+    }
+    const trailPos = trailGeometry.getAttribute('position') as T.BufferAttribute;
+    for (let i = 0; i <= trailSegments; i++) {
+      const frame = trailHistory[i];
+      trailPos.setXYZ(i * 2, frame.grip.x, frame.grip.y, frame.grip.z);
+      trailPos.setXYZ(i * 2 + 1, frame.tip.x, frame.tip.y, frame.tip.z);
+    }
+    trailPos.needsUpdate = true;
+    weaponMaterial.opacity = activeTrail ? Math.min(.86, .2 + attack * .82 + (g.charge ? .35 : 0)) : 0;
+    weaponMaterial.color.setHex(g.charge || g.chain === 3 ? 0xffbc58 : g.chain === 2 ? 0x9b7bff : 0x67f7ff);
+    trail.scale.setScalar(g.charge ? 1.16 : g.chain === 3 ? 1.08 : 1);
     white.color.setHex(0xc9ffff).multiplyScalar(4.5+g.charge*5);
     cape(t,speed);scarf(t,speed);
     shield.visible=g.invulnerable>0||g.shield;
@@ -251,9 +432,10 @@ export function warden(scene:T.Object3D){
     slash.scale.setScalar(g.chain===0?3.7:2.65);
     slash.material.uniforms.progress.value=attack;
   };
+  return controller(update, root);
 }
 
-export function construct(scene:T.Object3D,e:Enemy){
+function constructGeneric(scene:T.Object3D,e:Enemy){
   const root=group(scene),body=group(root,0,1,0),shell=group(body);
   const boss=e.kind==='boss',heavy=e.kind==='warden',ranged=e.kind==='sentinel';
   const phantom=e.bossType==='phantom',giant=e.bossType==='colossus';
@@ -396,7 +578,8 @@ export function construct(scene:T.Object3D,e:Enemy){
   const fan = boss
     ? Array.from({ length: 6 }, () => part(scene, 'box', line.material, 0, 0, 0, 0.075, 0.045, 1))
     : [];
-  return (g:AetherfallGame, e?:Enemy) => {
+  const update = (g:AetherfallGame, target?:Enemy|number) => {
+    const e = typeof target === 'object' ? target : undefined;
     for(const prism of mirrorsFX)prism.visible=false;
     for(const path of paths)path.visible=false;
     if(quake)quake.visible=false;
@@ -478,4 +661,227 @@ export function construct(scene:T.Object3D,e:Enemy){
       }
     }
   };
+  return controller(update, root);
+}
+
+type BossKind = 'ash' | 'phantom' | 'colossus';
+
+/** Shared presentation plumbing for the three deliberately separate boss rigs. */
+function bossPresentation(
+  scene: T.Object3D,
+  root: T.Group,
+  body: T.Group,
+  kind: BossKind,
+  size: number,
+  core: T.MeshBasicMaterial,
+  armor: T.MeshStandardMaterial,
+  moving: T.Object3D[],
+): ModelController {
+  const phantom = kind === 'phantom', giant = kind === 'colossus';
+  const contact = flat(root, 'slab', softSpot(0x10071f, .74), 0, .038, 0, 2 * size);
+  const aim = flat(root, 'ring', bright(0xffdb78), 0, .052, 0, size * .94);
+  const warn = group(scene);
+  flat(warn, 'ring', radiance(0xff2517, 3.6), 0, .055, 0, 1);
+  const tele = flat(warn, 'disc', bright(0xff492d, .36), 0, .06, 0, 1);
+  const line = part(scene, 'box', radiance(0xff2916, 4, .72), 0, 0, 0, .22, .05, 1);
+  const fan = Array.from({ length: 6 }, () => part(scene, 'box', line.material, 0, 0, 0, .075, .045, 1));
+  const paths = phantom ? Array.from({ length: 8 }, () => {
+    const path = group(scene);
+    path.name = 'refraction-path';
+    part(path, 'box', radiance(0xc079ff, 3, .69), 0, .055, 0, .16, .035, 14);
+    part(path, 'box', radiance(0x72dfff, 3, .51), 0, .95, 0, .045, .045, 14);
+    return path;
+  }) : [];
+  const quake = giant ? group(scene) : undefined;
+  if (quake) {
+    quake.name = 'quake-warning';
+    for (const r of [2.5, 5, 9, waveRange]) flat(quake, new T.RingGeometry(r - .084, r, 96), radiance(0xffaf30, 2, .72), 0, .07, 0, 1);
+  }
+  const mirrorFX = phantom ? Array.from({ length: 8 }, () => {
+    const prism = group(scene);
+    part(prism, 'jewel', gem(0x935aff, 2.45), 0, 0, 0, .34, .88, .34);
+    part(prism, 'ring', radiance(0x53ebff, 3.1), 0, 0, 0, .53);
+    return prism;
+  }) : [];
+  return controller((g: AetherfallGame, target?: Enemy | number) => {
+    const foe = typeof target === 'object' ? target : undefined;
+    for (const object of paths) object.visible = false;
+    for (const object of mirrorFX) object.visible = false;
+    if (quake) quake.visible = false;
+    for (const ray of fan) ray.visible = false;
+    root.visible = !!foe && !foe.dead && !g.dormant(foe);
+    warn.visible = line.visible = false;
+    if (!foe || !root.visible) return;
+    const t = g.elapsed * 3 + foe.id;
+    place(root, foe);
+    root.rotation.y = -foe.facing;
+    body.position.y = size * (1.01 + Math.sin(t) * .064) + (phantom ? .28 : giant ? .2 : 0);
+    body.rotation.x = foe.flash ? -.24 : (foe.knockback?.z ?? 0) * .018;
+    body.rotation.z = foe.stun ? .7 : (foe.knockback?.x ?? 0) * .018 + Math.sin(t) * .035;
+    contact.visible = g.world.floors.some(f => contains(f, foe) && Math.abs(foe.y - f.y) < .12);
+    const impact = Math.min(1, foe.flash / .13);
+    armor.emissive.setHex(foe.transition ? 0xff3504 : 0xffd3b4).multiplyScalar(foe.transition ? 1.28 : impact * 2.8);
+    armor.roughness = 1 - impact * .51;
+    core.color.setHex(foe.action ? 0xff2717 : kind === 'phantom' ? 0x797aff : kind === 'colossus' ? 0xff5914 : 0xff590d)
+      .multiplyScalar(3.44 + impact * 2 + Math.sin(t) * .58);
+    moving.forEach((object, i) => {
+      object.rotation.y = g.elapsed * (i % 2 ? -.83 : .57);
+      object.rotation.x = foe.action ? 1.1 : Math.sin(t + i) * .08;
+    });
+    aim.visible = g.target === foe;
+    if (!foe.action) return;
+    const { at, radius, kind: pattern } = foe.action;
+    warn.visible = true;
+    place(warn, at);
+    warn.scale.set(radius, 1, radius);
+    tele.scale.setScalar(1 - foe.action.time / foe.action.duration);
+    if (pattern === 'quake' && quake) {
+      place(quake, at);
+      quake.visible = true;
+      quake.scale.setScalar(.14 + .86 * (1 - foe.action.time / foe.action.duration));
+    }
+    if (pattern === 'prism') {
+      mirrors(foe, at).forEach((position, i) => {
+        const path = paths[i];
+        const prism = mirrorFX[i];
+        if (!path || !prism) return;
+        path.visible = i < foe.phase + 1;
+        place(path, at);
+        path.rotation.y = Math.atan2(position.x - at.x, position.z - at.z);
+        path.scale.x = .85 + 1.6 * (1 - foe.action!.time / foe.action!.duration);
+        prism.visible = true;
+        place(prism, position);
+        prism.rotation.y = g.elapsed * 3;
+      });
+    }
+    if (pattern === 'bolt' || pattern === 'fan' || pattern === 'lunge') {
+      line.visible = true;
+      line.position.set((foe.x + at.x) / 2, (foe.y + at.y) / 2 + .19, (foe.z + at.z) / 2);
+      line.rotation.y = -foe.facing;
+      line.scale.z = Math.hypot(foe.x - at.x, foe.z - at.z);
+      if (pattern === 'fan') {
+        const length = Math.max(5, line.scale.z);
+        const count = foe.phase === 2 ? 4 : 6;
+        for (let i = 0; i < count; i++) {
+          const ray = fan[i];
+          const angle = foe.facing + (i % 2 ? 1 : -1) * (1 + Math.floor(i / 2)) * .24;
+          ray.visible = true;
+          ray.rotation.y = -angle;
+          ray.position.set(foe.x + Math.sin(angle) * length / 2, foe.y + .19, foe.z - Math.cos(angle) * length / 2);
+          ray.scale.z = length;
+        }
+      }
+    }
+  }, root);
+}
+
+/** Ash is a floating magma heart with obsidian pauldrons and twin ring blades. */
+export function ash(scene: T.Object3D, _e: Enemy): ModelController {
+  const root = group(scene), body = group(root, 0, 1, 0);
+  body.name = 'construct-ash';
+  body.scale.set(1.16, 1.27, 1.12);
+  const obsidian = surface('metal', 0x21151d), edge = surface('gold', 0xffb344);
+  const armor = surface('metal', 0x41232b), lava = surface('lava', 0x792517, 0xff4b13, 2.7);
+  const core = radiance(0xff5b13, 4.4);
+  part(body, 'orb', obsidian, 0, .26, 0, .79, .74, .72);
+  part(body, 'orb', lava, 0, .25, -.38, .6, .62, .31).name = 'ash-lava-core';
+  part(body, 'jewel', core, 0, .25, -.63, .17, .34, .08);
+  const moving: T.Object3D[] = [];
+  for (const side of [-1, 1]) {
+    const shoulder = group(body, side * .73, .68, .08);
+    shoulder.rotation.z = side * .18;
+    moving.push(shoulder);
+    for (let i = 0; i < 3; i++) {
+      const plate = part(shoulder, 'bevel', i ? armor : obsidian, -side * i * .11, i * .08, 0, .7 - i * .11, .3, .78 - i * .08);
+      plate.rotation.z = side * (.2 + i * .12);
+      part(shoulder, 'jewel', core, -side * i * .13, .04 + i * .1, -.42, .06, .14, .04);
+    }
+    const sword = group(body, side * 1.02, -.02, -.27);
+    sword.rotation.z = side * .2;
+    part(sword, 'pillar', edge, 0, 0, 0, .075, .78, .075);
+    part(sword, 'bevel', obsidian, 0, -.85, 0, .19, 1.35, .12);
+    part(sword, 'jewel', lava, 0, -.86, -.08, .07, 1.12, .035);
+    const ring = part(sword, new T.TorusGeometry(.31, .055, 10, 32), core, 0, -.39, -.14, 1, 1, 1);
+    ring.rotation.x = Math.PI / 2;
+    const ring2 = part(sword, new T.TorusGeometry(.24, .035, 10, 32), edge, 0, -.77, -.14, 1, 1, 1);
+    ring2.rotation.x = Math.PI / 2;
+  }
+  const rune = part(body, 'ring', core, 0, .27, .06, .72);
+  rune.rotation.x = Math.PI / 2;
+  return bossPresentation(scene, root, body, 'ash', 1.85, core, armor, moving);
+}
+
+/** Phantom is a refractive cloak surrounded by four astronomical prism mirrors. */
+export function phantom(scene: T.Object3D, _e: Enemy): ModelController {
+  const root = group(scene), body = group(root, 0, 1, 0);
+  body.name = 'construct-phantom';
+  body.scale.set(.69, 1.12, .72);
+  const cloak = surface('crystal', 0x5364d4, 0x6c7dff, 1.8), armor = surface('metal', 0x384ca7);
+  const core = radiance(0x8d8bff, 4);
+  part(body, 'orb', cloak, 0, .38, 0, .5, .72, .4);
+  part(body, 'jewel', core, 0, .51, -.39, .1, .32, .08);
+  for (let i = 0; i < 9; i++) {
+    const angle = i * Math.PI / 8 - Math.PI / 2;
+    const panel = part(body, plume([[0, .28, 0], [Math.sin(angle) * .38, -.05, .12], [Math.sin(angle) * (1.04 + i % 2 * .16), -.82, .24]], .18, .08), cloak);
+    panel.rotation.y = angle;
+  }
+  const moving: T.Object3D[] = [];
+  const constellation = group(body, 0, .4, .08);
+  moving.push(constellation);
+  for (let i = 0; i < 4; i++) {
+    const angle = i * Math.PI / 2;
+    const mirror = group(constellation, Math.cos(angle) * 1.08, .12 + Math.sin(angle) * .14, Math.sin(angle) * 1.08);
+    mirror.name = 'astral-mirror-' + i;
+    mirror.rotation.y = -angle;
+    part(mirror, 'jewel', gem(i % 2 ? 0x935aff : 0x53ebff, 2.8), 0, 0, 0, .22, .74, .1);
+    part(mirror, 'ring', core, 0, 0, -.08, .36);
+    part(mirror, 'ring', armor, 0, 0, -.1, .46);
+  }
+  part(body, 'jewel', core, 0, .07, -.48, .08, .2, .06);
+  return bossPresentation(scene, root, body, 'phantom', 1.85, core, armor, moving);
+}
+
+/** Colossus is a broad gargoyle with chained mauls and a rune-lit back pillar. */
+export function colossus(scene: T.Object3D, _e: Enemy): ModelController {
+  const root = group(scene), body = group(root, 0, 1, 0);
+  body.name = 'construct-colossus';
+  body.scale.set(1.48, .94, 1.25);
+  const stone = surface('rock', 0x4d3034), armor = surface('metal', 0x57271b);
+  const edge = surface('gold', 0xffb344), lava = surface('lava', 0x7c2118, 0xff4b13, 2.4);
+  const core = radiance(0xff6a1e, 4.3);
+  part(body, 'orb', stone, 0, .22, 0, .88, 1.06, .68);
+  part(body, 'orb', lava, 0, .3, -.58, .46, .57, .16).name = 'colossus-lava-core';
+  part(body, 'jewel', core, 0, .3, -.72, .12, .3, .05);
+  const moving: T.Object3D[] = [];
+  for (const side of [-1, 1]) {
+    const pauldron = group(body, side * .84, .58, .02);
+    moving.push(pauldron);
+    pauldron.rotation.z = side * .22;
+    for (let i = 0; i < 3; i++) {
+      const plate = part(pauldron, 'bevel', i ? armor : stone, side * i * .1, i * .08, 0, .76 - i * .1, .32, .82 - i * .07);
+      plate.rotation.z = side * (.24 + i * .1);
+    }
+    const arm = group(body, side * .91, -.1, 0);
+    part(arm, 'pillar', edge, 0, -.37, 0, .2, .7, .2);
+    const chain = tube([[0, -.66, 0], [side * .1, -1.07, -.04], [side * .08, -1.38, -.09]], .065, 12);
+    part(arm, chain, edge);
+    const hammer = part(arm, 'bevel', stone, 0, -1.48, -.09, .48, .42, .42);
+    hammer.rotation.z = side * .22;
+    part(arm, 'jewel', lava, 0, -1.48, -.33, .17, .24, .06);
+  }
+  const pillar = group(body, 0, .64, .45);
+  pillar.name = 'rune-pillar';
+  part(pillar, 'pillar', stone, 0, .72, 0, .23, 1.74, .2);
+  for (let i = 0; i < 5; i++) {
+    part(pillar, 'jewel', core, 0, .13 + i * .3, -.22, .07, .13, .025);
+    part(pillar, 'ring', edge, 0, i * .3, 0, .28 + i * .025);
+  }
+  return bossPresentation(scene, root, body, 'colossus', 1.85, core, armor, moving);
+}
+
+export function construct(scene: T.Object3D, e: Enemy): ModelController {
+  if (e.kind === 'boss' && e.bossType === 'ash') return ash(scene, e);
+  if (e.kind === 'boss' && e.bossType === 'phantom') return phantom(scene, e);
+  if (e.kind === 'boss' && e.bossType === 'colossus') return colossus(scene, e);
+  return constructGeneric(scene, e);
 }

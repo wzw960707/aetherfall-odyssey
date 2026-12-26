@@ -17,6 +17,8 @@ export interface Enemy extends Foe {
   revealed: number;
   cooldown: number;
   flash: number;
+  /** Directional impulse left by the last strike. */
+  knockback: Point;
   phase: number;
   transition: number;
   sequence: number;
@@ -37,6 +39,7 @@ export function createEnemy(f: Foe, id: number, scale: number): Enemy {
     stun: 0, broken: 0, burn: 0, revealed: 0,
     cooldown: 0.6 + id * 0.13,
     flash: 0,
+    knockback: point(0, 0, 0),
     phase: 1,
     transition: 0,
     sequence: 0,
@@ -111,7 +114,7 @@ function resolve(g: AetherfallGame, e: Enemy) {
   } else {
     g.emit('smash', at, -1);
     if (dist(at, g.player) <= radius && Math.abs(g.player.y - e.y) < 1.65)
-      g.hurt(boss ? 21 : e.kind === 'warden' ? 15 : 10);
+      g.hurt(boss ? 21 : e.kind === 'warden' ? 15 : 10, e);
   }
 }
 export function mirrors(e:Enemy, at:Point) {
@@ -143,6 +146,12 @@ export function advanceFoes(g: AetherfallGame, dt: number) {
   const p = g.player;
   for (const e of g.enemies) {
     if (e.dead || g.dormant(e)) continue;
+    if (Math.hypot(e.knockback.x, e.knockback.z) > .01) {
+      e.x += e.knockback.x * dt;
+      e.z += e.knockback.z * dt;
+      e.knockback.x *= Math.exp(-dt * 11);
+      e.knockback.z *= Math.exp(-dt * 11);
+    }
     for (const key of ['cooldown', 'flash', 'stun', 'transition','broken','revealed'] as const)
       e[key] = Math.max(0, e[key] - dt);
     if (e.stun || e.transition) continue;

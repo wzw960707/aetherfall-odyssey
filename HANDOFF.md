@@ -2,9 +2,15 @@
 
 ## 1. 当前总目标与验收标准
 
+**新任务尚未实施**。在已通过验证的四项体验打磨基础上，接入可选 GLB 骨骼动画和独立的程序化模型，完成角色、三首领、动态刀光、定向受击与分层音效升级，补足对应单元与浏览器场景断言后跑通 `npm run test && npm run build && npm run test:browser`。
+
+上一阶段目标（已通过）如下。
+
 在现有六维升级基础上，完成幻影与巨像的造型和预警、连战波间单枚治疗、商店和祭坛圆形圣殿、六敌人与祝福收藏四项打磨，并使单元、构建、Chrome 全链路回归全部通过。
 
 ## 2. 已完成改动清单
+
+本节记录的是上一阶段。新任务仅完成交接与现状核对，未开始代码重构，不要把 65 项旧测试通过视作新需求通过。
 
 基线为 `60945d3`，此前六维升级已在该提交中。最新变更保留在工作区，未提交。具体路径如下。
 
@@ -59,8 +65,9 @@ git diff --check: 通过
 
 ## 4. 未完成事项与下一步第一条指令
 
-1. 先执行 `git status --short && git diff --check`，对照下列文件检查保留的工作区改动。四项要求的自动化验证均已通过，不需要重新实现。
-2. 若用户要求继续实机体验验证，优先在目标 GPU 和手机上检查首领预警、场边补给和圣殿边界。Chrome SwiftShader 和触摸模拟不能替代真机验证。
+1. 完整阅读本文件，执行 `git status -sb && git log -2 --oneline && cat package.json src/models.ts src/view.ts src/geometry.ts src/materials.ts`，再通读 `src/game.ts`、`src/opponents.ts`、`src/audio.ts`、`src/main.ts`、`tests/scenes.mjs` 与 `tests/browser.mjs`。新请求需使用 Three.js GLTFLoader 与 AnimationMixer，从 public/models/ 按需加载 .glb，启用阴影与 IBL envMapIntensity。动作名为 Idle、Run、Jump、Glide、Attack1、Attack2、Attack3、Heavy、Dash、Hit、Death。缺文件、404 或解码失败应无报错地保持程序化兜底。注意模型复用、场景切换和异步资源释放。
+2. 升级程序化主角 warden 的人体装甲比例，连击光刃形态、滑翔展开多片半透明以太光翼。将三首领从 construct 完全分离为独立生成器，保留上一轮预警。ash 用悬浮熔岩核心、多段浮空黑曜石肩甲、双持火环巨剑。phantom 用半透明折射棱镜斗篷、四面环绕星象镜。colossus 用重型石像鬼轮廓、双臂链锤、背部发光符文柱。体积、动作与轮廓均需显著区分。
+3. 基于剑尖和剑柄世界坐标的历史帧生成半透明动态拖尾网格，连击与重击改变颜色和宽度。主角与敌人受击需定向位移、姿态后仰、材质自发光闪烁，补足镜头演出。分层 Web Audio 合成轻击三段、重击破甲、完美闪避子弹时间、风柱升空、岩浆冒泡、首领吼叫，音高微随机。新增单元测试和 Chrome 场景断言，同时覆盖 GLB 成功、缺失和加载失败。执行 `npm run test && npm run build && npm run test:browser` 并核实完整退出状态。
 
 ## 5. 关键约束与已排雷结论
 

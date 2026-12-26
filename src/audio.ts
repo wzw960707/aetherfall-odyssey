@@ -22,6 +22,9 @@ const sounds: Record<Effect | 'menu', [number, number, OscillatorType, number]> 
   finish: [825, 0.82, 'sine', 0.2],
   cast: [760, 0.21, 'triangle', 0.12],
   return: [170, 0.5, 'sine', 0.19],
+  wind: [420, 0.6, 'sine', 0.11],
+  lava: [54, 0.42, 'sawtooth', 0.1],
+  roar: [58, 0.9, 'sawtooth', 0.28],
 };
 export class AudioDirector {
   private ctx?: AudioContext;
@@ -77,11 +80,59 @@ export class AudioDirector {
     this.fx!.gain.setTargetAtTime(this.settings.sfx, now, 0.015);
     this.ambience!.gain.setTargetAtTime(this.settings.music * 0.35, now, 0.08);
   }
-  play(effect: Effect) {
+  play(effect: Effect, value?: number) {
     this.sound(effect);
+    if (effect === 'slash') {
+      const chain = Math.max(1, Math.min(3, Math.round(value ?? 1)));
+      const ratios = [1, 1.18, 1.42];
+      this.sound('slash', ratios[chain - 1], .018);
+      this.sound('slash', ratios[chain - 1] * 1.62, .045);
+      if (chain === 3) this.noise(.055, .05, 0.18);
+    }
+    if (effect === 'smash') {
+      this.sound('hit', .56, .01);
+      this.sound('land', .72, .035);
+      this.noise(.16, .02, .29);
+    }
+    if (effect === 'perfect') {
+      // A descending/ascending pair suggests the short time dilation window.
+      this.sound('perfect', .72, .01);
+      this.sound('perfect', 1.36, .13);
+    }
+    if (effect === 'wind') {
+      this.sound('wind', .72, .01);
+      this.sound('wind', 1.48, .18);
+    }
+    if (effect === 'lava') {
+      this.sound('lava', .72, .02);
+      this.noise(.22, .01, .06);
+    }
+    if (effect === 'roar' || effect === 'phase') {
+      this.sound('roar', 1 + (Math.random() - .5) * .08, .015);
+      this.sound('roar', .61 + (Math.random() - .5) * .05, .18);
+      this.noise(.45, .02, .24);
+    }
     if (effect === 'pickup' || effect === 'finish' || effect === 'perfect') this.sound(effect, 1.5, 0.08);
     if (effect === 'warning') this.sound(effect, 0.83, 0.24);
     if (effect === 'hit' || effect === 'smash') this.sound('land', 0.75, 0.02);
+  }
+  private noise(length: number, delay: number, volume: number) {
+    if (!this.ctx || !this.fx || !this.settings.sfx || this.settings.muted) return;
+    const ctx = this.ctx, t = ctx.currentTime + delay;
+    const buffer = ctx.createBuffer(1, Math.max(1, Math.floor(ctx.sampleRate * length)), ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / data.length);
+    const source = ctx.createBufferSource();
+    const filter = ctx.createBiquadFilter(), gain = ctx.createGain();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1200, t);
+    filter.frequency.exponentialRampToValueAtTime(90, t + length);
+    gain.gain.setValueAtTime(volume, t);
+    gain.gain.exponentialRampToValueAtTime(.0001, t + length);
+    source.buffer = buffer;
+    source.connect(filter).connect(gain).connect(this.fx);
+    source.start(t);
+    source.stop(t + length + .02);
   }
   sound(effect: Effect | 'menu', ratio = 1, delay = 0) {
     if (!this.ctx || !this.fx || !this.settings.sfx || this.settings.muted) return;
@@ -89,7 +140,8 @@ export class AudioDirector {
     const t = this.ctx.currentTime + delay;
     const osc = this.ctx.createOscillator(),
       gain = this.ctx.createGain();
-    osc.frequency.setValueAtTime(frequency * ratio, t);
+    const jitter = 1 + (Math.random() - .5) * .035;
+    osc.frequency.setValueAtTime(frequency * ratio * jitter, t);
     osc.frequency.exponentialRampToValueAtTime(
       frequency * ratio * (effect === 'jump' || effect === 'threat' ? 1.65 : 0.55),
       t + length,

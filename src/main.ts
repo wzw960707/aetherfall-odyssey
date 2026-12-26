@@ -195,7 +195,7 @@ function tick(now: number) {
   game.advance(dt);
   for (const event of game.events) {
     if (event.effect === 'return') clearTouch();
-    audio.play(event.effect);
+    audio.play(event.effect, event.value);
     view.effect(event);
   }
   if (game.notices.length) notify(game.notices.splice(0).join('　·　'));
@@ -219,7 +219,7 @@ function tick(now: number) {
 function completedByInput() {
   if(game?.decision){openPanel('decision');return;}
   if (!game?.finished) return;
-  for (const event of game.events) audio.play(event.effect);
+  for (const event of game.events) audio.play(event.effect, event.value);
   game.events.length = 0;
   openPanel('result');
 }
